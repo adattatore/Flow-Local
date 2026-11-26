@@ -130,6 +130,7 @@ class FlowNotesRibbonWidget(QWidget):
     bulletListRequested = pyqtSignal()
     numberedListRequested = pyqtSignal()
     todoListRequested = pyqtSignal()
+    statusBlockRequested = pyqtSignal()
     indentDeltaRequested = pyqtSignal(int)
     quoteRequested = pyqtSignal()
     calloutRequested = pyqtSignal()
@@ -163,6 +164,7 @@ class FlowNotesRibbonWidget(QWidget):
     rsvpRequested = pyqtSignal()
     flashcardsRequested = pyqtSignal()
     timestampMarkerRequested = pyqtSignal()
+    liveRecordRequested = pyqtSignal()
     splitViewRequested = pyqtSignal()
     sendToSplitRequested = pyqtSignal()
     focusModeRequested = pyqtSignal()
@@ -467,11 +469,19 @@ class FlowNotesRibbonWidget(QWidget):
         self.btn_numbers.clicked.connect(self.numberedListRequested.emit)
         self.btn_todo = self._make_small_btn("", "Lista To-Do interattiva (/todo)", icon_name="check_square", min_w=28)
         self.btn_todo.clicked.connect(self.todoListRequested.emit)
+        self.btn_status_todo = self._make_small_btn(
+            "Stato",
+            "Blocco Stato stile Notion separato (Da fare / In corso / Fatto / Bloccato) (/stato)",
+            icon_name="dot",
+            role="accent",
+            min_w=54,
+        )
+        self.btn_status_todo.clicked.connect(self.statusBlockRequested.emit)
         self.btn_outdent = self._make_small_btn("", "Riduci rientro (Shift+Tab)", icon_name="outdent", min_w=28)
         self.btn_outdent.clicked.connect(lambda: self.indentDeltaRequested.emit(-1))
         self.btn_indent = self._make_small_btn("", "Aumenta rientro (Tab)", icon_name="indent", min_w=28)
         self.btn_indent.clicked.connect(lambda: self.indentDeltaRequested.emit(1))
-        for b in (self.btn_bullets, self.btn_numbers, self.btn_todo, self.btn_outdent, self.btn_indent):
+        for b in (self.btn_bullets, self.btn_numbers, self.btn_todo, self.btn_status_todo, self.btn_outdent, self.btn_indent):
             p_row1.addWidget(b)
         pl.addLayout(p_row1)
 
@@ -683,11 +693,20 @@ class FlowNotesRibbonWidget(QWidget):
         self.btn_sbobina = self._make_large_btn("Sbobina", "mic", "Sbobina un file audio o una lezione")
         self.btn_sbobina.clicked.connect(self.sbobinaRequested.emit)
 
+        self.btn_live_record = self._make_large_btn(
+            "Registra Live",
+            "desktop",
+            "Registra l'audio del PC in diretta (WASAPI) con trascrizione editabile sul momento",
+            checkable=True,
+        )
+        self.btn_live_record.setMinimumWidth(78)
+        self.btn_live_record.clicked.connect(self.liveRecordRequested.emit)
+
         self.btn_marker = self._make_large_btn("Marcatore", "clock", "Inserisci marcatore audio [HH:MM:SS]")
         self.btn_marker.setMinimumWidth(66)
         self.btn_marker.clicked.connect(self.timestampMarkerRequested.emit)
 
-        for b in (self.btn_sbobina, self.btn_marker):
+        for b in (self.btn_sbobina, self.btn_live_record, self.btn_marker):
             grp_audio.body_layout.addWidget(b)
         page_lay.addWidget(grp_audio)
         self._add_group_divider(page_lay)
@@ -1118,6 +1137,13 @@ class FlowNotesRibbonWidget(QWidget):
             self.btn_status.setEnabled(tab is not None and not is_trashed)
             self.btn_history.setEnabled(is_local_saved and not is_trashed)
             self.btn_delete.setEnabled(is_local_saved and not is_trashed)
+
+    def set_live_recording_active(self, active: bool):
+        if hasattr(self, "btn_live_record"):
+            self.btn_live_record.blockSignals(True)
+            self.btn_live_record.setChecked(bool(active))
+            self.btn_live_record.setText("Stop Live" if active else "Registra Live")
+            self.btn_live_record.blockSignals(False)
 
     def _set_lock_button_visual(self, label: str, icon_name: str, *, enabled: bool, save_mode: bool):
         self.btn_lock_action.setText(label)

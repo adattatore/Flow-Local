@@ -12,6 +12,7 @@ Include:
 """
 
 import base64
+import bisect
 import html
 import io
 import json
@@ -130,6 +131,23 @@ PROP_INLINE_UNDERLINE = QTextFormat.Property.UserProperty + 18  # bool: sottolin
 PROP_INLINE_STRIKE = QTextFormat.Property.UserProperty + 19     # bool: barrato WYSIWYG
 PROP_INLINE_SCRIPT = QTextFormat.Property.UserProperty + 20     # str: "" | "sub" | "sup"
 PROP_INLINE_FONT_SIZE = QTextFormat.Property.UserProperty + 21  # int: 1..100 pt (0 = default)
+PROP_STATUS_VALUE = QTextFormat.Property.UserProperty + 22      # str: "todo" | "in_progress" | "done" | "blocked"
+PROP_STATUS_INDENT = QTextFormat.Property.UserProperty + 23     # int: livello indentazione Stato (0..4)
+PROP_IMAGE_REL_PATH = QTextFormat.Property.UserProperty + 24    # str: percorso relativo immagine (note_media/...)
+PROP_IMAGE_ALT = QTextFormat.Property.UserProperty + 25         # str: descrizione immagine
+
+FLOWNOTES_MD_MIME = "application/x-flownotes-markdown"
+
+STATUS_BLOCK_STATES: Tuple[Tuple[str, str, str], ...] = (
+    ("todo", "Da fare", "#64748B"),
+    ("in_progress", "In corso", "#3B82F6"),
+    ("done", "Fatto", "#10B981"),
+    ("blocked", "Bloccato", "#EF4444"),
+)
+STATUS_STATE_MAP: Dict[str, Tuple[str, str]] = {
+    k: (lbl, col) for k, lbl, col in STATUS_BLOCK_STATES
+}
+STATUS_STATE_ORDER: Tuple[str, ...] = tuple(k for k, _, _ in STATUS_BLOCK_STATES)
 
 WORD_FONT_SIZES: Tuple[int, ...] = (8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72, 96)
 
@@ -164,6 +182,7 @@ PLACEHOLDER_TEXTS: Dict[str, str] = {
     "h2": "Titolo 2",
     "h3": "Titolo 3",
     "todo": "To-do",
+    "status": "Attività con stato...",
     "bullet": "Voce elenco...",
     "quote": "Citazione...",
     "callout": "Nota in evidenza...",
@@ -189,11 +208,13 @@ def strip_markdown_syntax(text: str) -> str:
     s = re.sub(r"<span\s+style=\"color:\s*#[0-9A-Fa-f]{6}\s*;?\">|</span>", "", s)
     s = re.sub(r"<span\s+style=\"font-size:\s*\d{1,3}pt\s*;?\">", "", s, flags=re.IGNORECASE)
     s = re.sub(r"</?(?:u|sub|sup)>", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"!\[([^\]]*)\]\([^)]+\)", r"\1", s)
     s = re.sub(r"~~([^~\n]+?)~~", r"\1", s)
     s = re.sub(r"==([^=\n]+?)==", r"\1", s)
     s = s.replace("$$", "").replace("**", "")
     s = re.sub(r"^#{1,6}\s+", "", s, flags=re.MULTILINE)
     s = re.sub(r"^>\s+", "", s, flags=re.MULTILINE)
+    s = re.sub(r"^[-*]\s+\[status:[a-z_]+\]\s+", "", s, flags=re.MULTILINE)
     s = re.sub(r"^[-*]\s+\[[ xX]\]\s+", "", s, flags=re.MULTILINE)
     s = re.sub(r"\s+", " ", s).strip()
     return s
@@ -205,6 +226,29 @@ _LATEX_PNG_CACHE: Dict[Tuple[str, bool, bool], Tuple[str, int, int]] = {}
 def ensure_note_media_dir() -> str:
     os.makedirs(NOTE_MEDIA_DIR, exist_ok=True)
     return NOTE_MEDIA_DIR
+
+
+def _resolve_note_image_abs_path(raw_path: str, base_dir: str = BASE_DATA_DIR) -> str:
+    clean_p = (raw_path or "").strip()
+    if not clean_p:
+        return ""
+    if clean_p.startswith("file:///"):
+        clean_p = QUrl(clean_p).toLocalFile()
+    if os.path.isabs(clean_p):
+        return os.path.normpath(clean_p)
+    return os.path.abspath(os.path.join(base_dir or BASE_DATA_DIR, clean_p))
+
+
+def _to_note_image_rel_path(abs_path: str) -> str:
+    if not abs_path:
+        return ""
+    try:
+        rel = os.path.relpath(abs_path, BASE_DATA_DIR)
+        if not rel.startswith(".."):
+            return rel.replace("\\", "/")
+    except Exception:
+        pass
+    return abs_path.replace("\\", "/")
 
 
 def _qimage_to_png_b64(img: QImage) -> str:
@@ -576,7 +620,7 @@ def _render_inline_markdown_html(
     reading_mode: bool = False,
     font_scale_pct: int = 100,
 ) -> str:
-    tokens = re.split(r"(\$\$.*?\$\$|\$[^$\n]+?\$|`[^`\n]+?`)", text)
+    tokens = re.split(r"(\$\$.*?\$\$|\$[^$\n]+?\$|`[^`\n]+?`|!\[[^\]\n]*\]\([^)\n]+\))", text)
     out: List[str] = []
     scale = max(0.8, min(1.5, float(font_scale_pct or 100) / 100.0))
     code_pt = round(10.0 * scale, 1)
@@ -607,6 +651,15 @@ def _render_inline_markdown_html(
                 f'font-family: \'JetBrains Mono\', \'Cascadia Code\', Consolas, monospace; '
                 f'font-size: {code_pt:g}pt;">{html.escape(tok[1:-1])}</code>'
             )
+        elif tok.startswith("![") and tok.endswith(")"):
+            img_m = re.fullmatch(r"!\[([^\]\n]*)\]\(([^)\n]+)\)", tok)
+            if img_m:
+                alt = html.escape(img_m.group(1) or "Screenshot")
+                uri, w_attr = _resolve_image_uri_and_size(img_m.group(2), BASE_DATA_DIR)
+                w_val = min(w_attr or 320, 320)
+                out.append(f'<img src="{uri}" width="{w_val}" alt="{alt}" style="vertical-align: middle;" />')
+            else:
+                out.append(html.escape(tok))
         else:
             escaped = _render_styled_inline_fragment(tok)
             escaped = re.sub(
@@ -837,6 +890,29 @@ def markdown_to_studio_html(
                 f'{"<br/>".join(quote_lines)}</div>'
             )
             continue
+        elif re.match(r"^\s*[-*]\s+\[status:([a-z_]+)\]\s*", line):
+            _close_lists()
+            m_st = re.match(r"^(\s*)[-*]\s+\[status:([a-z_]+)\]\s*(.*)$", line)
+            indent_lvl = min(4, len(m_st.group(1).replace("\t", "  ")) // 2)
+            st_key = (m_st.group(2) or "todo").strip().lower()
+            if st_key not in STATUS_STATE_MAP:
+                st_key = "todo"
+            st_label, st_hex = STATUS_STATE_MAP[st_key]
+            txt_html = _render_inline_markdown_html(m_st.group(3), dark_mode, reading_mode, font_scale_pct)
+            pad_left = 12 + indent_lvl * 22
+            bg_rgba = _hex_rgba_css(st_hex, 0.22 if dark_mode else 0.14)
+            bd_rgba = _hex_rgba_css(st_hex, 0.65)
+            pill_html = (
+                f'<span style="background-color: {bg_rgba}; '
+                f'border: 1px solid {bd_rgba}; color: {st_hex}; border-radius: 9px; '
+                f'padding: 1px 8px; font-size: 9pt; font-weight: 600; margin-right: 8px;">'
+                f'● {html.escape(st_label)}</span>'
+            )
+            txt_style = f"color: {fg_muted};" if st_key == "done" else f"color: {fg_text};"
+            blocks.append(
+                f'<div style="margin: 5px 0; padding-left: {pad_left}px; {txt_style}">'
+                f'{pill_html}{txt_html}</div>'
+            )
         elif re.match(r"^\s*[-*]\s+\[([ xX])\]\s*", line):
             _close_lists()
             m_todo = re.match(r"^(\s*)[-*]\s+\[([ xX])\]\s*(.*)$", line)
@@ -982,9 +1058,9 @@ class MarkdownLatexHighlighter(QSyntaxHighlighter):
     def highlightBlock(self, text: str):
         if not self._enabled:
             return
-        # Non sovrascrivere i blocchi speciali WYSIWYG (To-Do, File, Code Frame)
+        # Non sovrascrivere i blocchi speciali WYSIWYG (To-Do, Stato, File, Code Frame)
         bf = self.currentBlock().blockFormat()
-        if bf.property(PROP_BLOCK_KIND) in ("todo", "file"):
+        if bf.property(PROP_BLOCK_KIND) in ("todo", "status", "file"):
             return
         cur_frame = QTextCursor(self.currentBlock()).currentFrame()
         if cur_frame is not None and cur_frame.frameFormat().hasProperty(PROP_FRAME_KIND):
@@ -1055,6 +1131,7 @@ SLASH_COMMANDS: List[Dict[str, str]] = [
     {"cmd": "/quote", "label": "▎  /quote", "desc": "Blocco citazione con barra verticale"},
     {"cmd": "/callout", "label": "◈  /callout", "desc": "Nota in evidenza"},
     {"cmd": "/todo", "label": "☐  /todo", "desc": "To-Do list interattiva cliccabile"},
+    {"cmd": "/stato", "label": "◉  /stato", "desc": "To-Do con stato stile Notion (Da fare / In corso / Fatto / Bloccato)"},
     {"cmd": "/elenco", "label": "•  /elenco", "desc": "Elenco puntato (oppure digita '- ' a inizio riga)"},
     {"cmd": "/code", "label": "⌘  /code", "desc": "Blocco codice a larghezza piena"},
     {"cmd": "/bibtex", "label": "❝  /bibtex", "desc": "Blocco citazione BibTeX accademico"},
@@ -1286,6 +1363,13 @@ class SlashPreviewPopup(QFrame):
                 f"☑ Ripassare derivate<br>☐ Risolvere esercizi Cap. 3</div>",
                 "Clicca su ☐/☑ per spuntare.",
             ),
+            "/stato": (
+                "Stato Stile Notion",
+                f"<div style='color:{fg}; line-height:1.6;'>"
+                f"<span style='color:#3B82F6; font-weight:700;'>● In corso</span> Completare report<br>"
+                f"<span style='color:#10B981; font-weight:700;'>● Fatto</span> Revisione codice</div>",
+                "Clicca sulla pillola per cambiare stato.",
+            ),
             "/elenco": (
                 "Elenco Puntato",
                 f"<div style='color:{fg}; line-height:1.5;'>"
@@ -1469,6 +1553,8 @@ class SlashCommandPopup(QListWidget):
             q = "/matrice"
         elif q.startswith("/sp") and "/speedread".startswith(q):
             q = "/rsvp"
+        elif q == "/status":
+            q = "/stato"
         for entry in SLASH_COMMANDS:
             if not q or entry["cmd"].startswith(q) or q.lstrip("/") in entry["desc"].lower():
                 item = QListWidgetItem(f"{entry['label']}  —  {entry['desc']}")
@@ -2748,6 +2834,308 @@ class LatexSourceEditDialog(QDialog):
         return self._edit.toPlainText().strip()
 
 
+class ImageInspectorDialog(QDialog):
+    """Lightbox interattivo per ispezionare, ingrandire, spostarsi, copiare o rimuovere immagini dalla nota."""
+
+    def __init__(
+        self,
+        image_path: str,
+        alt_text: str = "Screenshot",
+        dark_mode: bool = True,
+        reading_mode: bool = False,
+        read_only: bool = False,
+        parent: Optional[QWidget] = None,
+    ):
+        super().__init__(parent)
+        self._image_path = image_path or ""
+        self._alt_text = alt_text or "Screenshot"
+        self.remove_requested: bool = False
+        self._zoom: float = 1.0
+        self._fit_mode: bool = True
+        self._panning: bool = False
+        self._pan_start_global: Optional[QPointF] = None
+        self._pan_scroll_start: Tuple[int, int] = (0, 0)
+
+        self.setWindowTitle(f"Ispeziona immagine — {os.path.basename(self._image_path) or self._alt_text}")
+        self.setMinimumSize(640, 480)
+        screen = parent.screen() if (parent is not None and parent.screen() is not None) else QApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            init_w = max(780, int(avail.width() * 0.80))
+            init_h = max(560, int(avail.height() * 0.80))
+        else:
+            init_w, init_h = 1040, 720
+        self.resize(init_w, init_h)
+        self.setWindowFlags(
+            (self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
+            | Qt.WindowType.WindowMaximizeButtonHint
+        )
+
+        if reading_mode:
+            bg = "#1E1712" if dark_mode else "#FBF5E9"
+            card_bg = "#2A2018" if dark_mode else "#F3E8D2"
+            bd = "#44372D" if dark_mode else "#DCC9A5"
+            fg = "#F8FAFC" if dark_mode else "#1C1917"
+            muted = "#CBD5E1" if dark_mode else "#57534E"
+            btn_bg = "#33281F" if dark_mode else "#E5D3B3"
+        else:
+            bg = "#0F172A" if dark_mode else "#FFFFFF"
+            card_bg = "#161E2E" if dark_mode else "#F8FAFC"
+            bd = "#334155" if dark_mode else "#CBD5E1"
+            fg = "#F8FAFC" if dark_mode else "#0F172A"
+            muted = "#94A3B8" if dark_mode else "#475569"
+            btn_bg = "#1E293B" if dark_mode else "#E2E8F0"
+
+        self.setStyleSheet(
+            f"QDialog {{ background-color: {bg}; color: {fg}; }}"
+            f"QLabel#InspectorMeta {{ color: {muted}; font-size: 12px; }}"
+            f"QScrollArea {{ background-color: {card_bg}; border: 1px solid {bd}; border-radius: 8px; }}"
+            f"QPushButton {{ background-color: {btn_bg}; color: {fg}; border: 1px solid {bd}; "
+            f"border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: 600; min-height: 28px; }}"
+            f"QPushButton:hover {{ background-color: #334155; color: #FFFFFF; }}"
+            f"QPushButton#DangerBtn {{ background-color: #7F1D1D; color: #FEE2E2; border: 1px solid #DC2626; }}"
+            f"QPushButton#DangerBtn:hover {{ background-color: #DC2626; color: #FFFFFF; }}"
+        )
+
+        self._qimg = QImage(self._image_path) if (self._image_path and os.path.exists(self._image_path)) else QImage()
+        self._pixmap = QPixmap.fromImage(self._qimg) if not self._qimg.isNull() else QPixmap()
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(14, 12, 14, 14)
+        root.setSpacing(10)
+
+        top_bar = QHBoxLayout()
+        top_bar.setContentsMargins(0, 0, 0, 0)
+        top_bar.setSpacing(8)
+        meta_parts = [os.path.basename(self._image_path) or self._alt_text]
+        if not self._qimg.isNull():
+            meta_parts.append(f"{self._qimg.width()} × {self._qimg.height()} px")
+        if self._image_path and os.path.exists(self._image_path):
+            size_kb = max(1, os.path.getsize(self._image_path) // 1024)
+            meta_parts.append(f"{size_kb} KB")
+        self._meta_lbl = QLabel("  ·  ".join(meta_parts), self)
+        self._meta_lbl.setObjectName("InspectorMeta")
+        self._meta_lbl.setWordWrap(True)
+        top_bar.addWidget(self._meta_lbl, 1)
+
+        self.btn_zoom_out = QPushButton("−", self)
+        self.btn_zoom_out.setFixedWidth(34)
+        self.btn_zoom_out.setToolTip("Riduci zoom")
+        self.btn_zoom_out.clicked.connect(lambda: self._step_zoom(0.8))
+        top_bar.addWidget(self.btn_zoom_out)
+
+        self.btn_zoom_fit = QPushButton("Adatta", self)
+        self.btn_zoom_fit.setToolTip("Adatta alla finestra")
+        self.btn_zoom_fit.clicked.connect(self._apply_fit_zoom)
+        top_bar.addWidget(self.btn_zoom_fit)
+
+        self.btn_zoom_100 = QPushButton("100%", self)
+        self.btn_zoom_100.setToolTip("Dimensione originale (1:1)")
+        self.btn_zoom_100.clicked.connect(lambda: self._set_zoom(1.0))
+        top_bar.addWidget(self.btn_zoom_100)
+
+        self.btn_zoom_in = QPushButton("+", self)
+        self.btn_zoom_in.setFixedWidth(34)
+        self.btn_zoom_in.setToolTip("Ingrandisci zoom")
+        self.btn_zoom_in.clicked.connect(lambda: self._step_zoom(1.25))
+        top_bar.addWidget(self.btn_zoom_in)
+        root.addLayout(top_bar)
+
+        self._scroll = QScrollArea(self)
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._img_lbl = QLabel(self._scroll)
+        self._img_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._img_lbl.setWordWrap(True)
+        self._img_lbl.setStyleSheet("background: transparent; border: none; padding: 4px;")
+        self._scroll.setWidget(self._img_lbl)
+        self._scroll.viewport().setMouseTracking(True)
+        self._img_lbl.setMouseTracking(True)
+        self._scroll.viewport().installEventFilter(self)
+        self._img_lbl.installEventFilter(self)
+        root.addWidget(self._scroll, 1)
+
+        bot_bar = QHBoxLayout()
+        bot_bar.setContentsMargins(0, 0, 0, 0)
+        bot_bar.setSpacing(8)
+        self.btn_copy = QPushButton("Copia immagine", self)
+        self.btn_copy.setEnabled(not self._qimg.isNull())
+        self.btn_copy.clicked.connect(self._copy_to_clipboard)
+        bot_bar.addWidget(self.btn_copy)
+
+        self.btn_open = QPushButton("Apri file", self)
+        self.btn_open.setEnabled(bool(self._image_path and os.path.exists(self._image_path)))
+        self.btn_open.clicked.connect(self._open_external)
+        bot_bar.addWidget(self.btn_open)
+
+        bot_bar.addStretch(1)
+
+        self.btn_remove = QPushButton("Rimuovi dalla nota", self)
+        self.btn_remove.setObjectName("DangerBtn")
+        self.btn_remove.setEnabled(not read_only)
+        self.btn_remove.clicked.connect(self._request_remove)
+        bot_bar.addWidget(self.btn_remove)
+
+        self.btn_close = QPushButton("Chiudi", self)
+        self.btn_close.setDefault(True)
+        self.btn_close.clicked.connect(self.reject)
+        bot_bar.addWidget(self.btn_close)
+        root.addLayout(bot_bar)
+
+        self._render_pixmap()
+
+    def _copy_to_clipboard(self):
+        if not self._qimg.isNull():
+            QApplication.clipboard().setImage(self._qimg)
+
+    def _open_external(self):
+        if self._image_path and os.path.exists(self._image_path):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(self._image_path))
+
+    def _request_remove(self):
+        self.remove_requested = True
+        self.accept()
+
+    def _apply_fit_zoom(self):
+        self._fit_mode = True
+        self._render_pixmap()
+
+    def _step_zoom(self, factor: float):
+        self._set_zoom(self._zoom * factor)
+
+    def _can_pan(self) -> bool:
+        hbar = self._scroll.horizontalScrollBar()
+        vbar = self._scroll.verticalScrollBar()
+        return (hbar is not None and hbar.maximum() > 0) or (vbar is not None and vbar.maximum() > 0)
+
+    def _update_pan_cursor(self):
+        if self._panning:
+            cur = Qt.CursorShape.ClosedHandCursor
+        elif self._can_pan():
+            cur = Qt.CursorShape.OpenHandCursor
+        else:
+            cur = Qt.CursorShape.ArrowCursor
+        self._scroll.viewport().setCursor(cur)
+        self._img_lbl.setCursor(cur)
+
+    def _set_zoom(self, zoom: float):
+        self._fit_mode = False
+        old_pm = self._img_lbl.pixmap()
+        old_w = old_pm.width() if (old_pm is not None and not old_pm.isNull()) else 0
+        old_h = old_pm.height() if (old_pm is not None and not old_pm.isNull()) else 0
+        vp_sz = self._scroll.viewport().size()
+        hbar = self._scroll.horizontalScrollBar()
+        vbar = self._scroll.verticalScrollBar()
+        cx_ratio = ((hbar.value() + vp_sz.width() * 0.5) / float(old_w)) if old_w > 0 else 0.5
+        cy_ratio = ((vbar.value() + vp_sz.height() * 0.5) / float(old_h)) if old_h > 0 else 0.5
+
+        self._zoom = max(0.15, min(5.0, float(zoom)))
+        self._render_pixmap()
+
+        new_pm = self._img_lbl.pixmap()
+        if new_pm is not None and not new_pm.isNull():
+            new_w = new_pm.width()
+            new_h = new_pm.height()
+            hbar.setValue(max(0, int(round(cx_ratio * new_w - vp_sz.width() * 0.5))))
+            vbar.setValue(max(0, int(round(cy_ratio * new_h - vp_sz.height() * 0.5))))
+        self._update_pan_cursor()
+
+    def _render_pixmap(self):
+        if self._pixmap.isNull():
+            self._img_lbl.setText(f"Immagine non disponibile:\n{self._image_path}")
+            self._update_pan_cursor()
+            return
+        if self._fit_mode:
+            vp = self._scroll.viewport().size()
+            if vp.width() > 40 and vp.height() > 40:
+                avail_w = max(40, vp.width() - 16)
+                avail_h = max(40, vp.height() - 16)
+            else:
+                avail_w = max(400, self.width() - 48)
+                avail_h = max(300, self.height() - 120)
+            scaled = self._pixmap.scaled(
+                avail_w,
+                avail_h,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            if self._pixmap.width() > 0:
+                self._zoom = scaled.width() / float(self._pixmap.width())
+        else:
+            tw = max(24, int(round(self._pixmap.width() * self._zoom)))
+            th = max(24, int(round(self._pixmap.height() * self._zoom)))
+            scaled = self._pixmap.scaled(
+                tw,
+                th,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        self._img_lbl.setPixmap(scaled)
+        self._img_lbl.adjustSize()
+        self._scroll.updateGeometry()
+        self._update_pan_cursor()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._fit_mode:
+            self._render_pixmap()
+            QTimer.singleShot(0, self._render_pixmap)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._fit_mode:
+            self._render_pixmap()
+        else:
+            self._update_pan_cursor()
+
+    def eventFilter(self, watched, event):
+        if watched in (self._scroll.viewport(), self._img_lbl):
+            et = event.type()
+            if watched is self._scroll.viewport() and et == QEvent.Type.Resize:
+                if self._fit_mode:
+                    self._render_pixmap()
+                else:
+                    self._update_pan_cursor()
+            elif et == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+                if self._can_pan():
+                    hbar = self._scroll.horizontalScrollBar()
+                    vbar = self._scroll.verticalScrollBar()
+                    self._panning = True
+                    self._pan_start_global = event.globalPosition()
+                    self._pan_scroll_start = (hbar.value(), vbar.value())
+                    self._update_pan_cursor()
+                    return True
+            elif et == QEvent.Type.MouseMove and self._panning and self._pan_start_global is not None:
+                dx = event.globalPosition().x() - self._pan_start_global.x()
+                dy = event.globalPosition().y() - self._pan_start_global.y()
+                hbar = self._scroll.horizontalScrollBar()
+                vbar = self._scroll.verticalScrollBar()
+                hbar.setValue(int(round(self._pan_scroll_start[0] - dx)))
+                vbar.setValue(int(round(self._pan_scroll_start[1] - dy)))
+                return True
+            elif et == QEvent.Type.MouseButtonRelease and self._panning and event.button() == Qt.MouseButton.LeftButton:
+                self._panning = False
+                self._pan_start_global = None
+                self._update_pan_cursor()
+                return True
+            elif et == QEvent.Type.Wheel:
+                self._handle_zoom_wheel(event)
+                return True
+        return super().eventFilter(watched, event)
+
+    def _handle_zoom_wheel(self, event) -> bool:
+        delta = event.angleDelta().y() or event.pixelDelta().y()
+        if delta > 0:
+            self._step_zoom(1.15)
+        elif delta < 0:
+            self._step_zoom(0.87)
+        event.accept()
+        return True
+
+    def wheelEvent(self, event):
+        self._handle_zoom_wheel(event)
+
+
 def _make_swatch_icon(hex_color: Optional[str], size: int = 12, dark_mode: bool = True) -> QIcon:
     """Disegna un pallino colore pulito (o icona neutra sbarrata per rimozione)."""
     pm = QPixmap(size, size)
@@ -3162,6 +3550,7 @@ class ScientificNoteEditor(QTextEdit):
     sendSelectionToSplitRequested = pyqtSignal(str)
     askWhisSelectionRequested = pyqtSignal(str)
     wikilinkClicked = pyqtSignal(str)  # titolo nota cliccato con Ctrl+Click su [[Titolo]]
+    audioSyncDataChanged = pyqtSignal()
 
     def __init__(self, parent: Optional[QWidget] = None, dark_mode: bool = True, reading_mode: bool = False):
         super().__init__(parent)
@@ -3179,6 +3568,7 @@ class ScientificNoteEditor(QTextEdit):
         self._block_action_rects: List[Tuple[QRectF, str, Any]] = []
         self._hovered_action_idx: int = -1
         self._hovered_matrix_pos: Optional[int] = None
+        self._hovered_image_pos: Optional[int] = None
         self._inline_matrix_editor: Optional[InlineMatrixEditor] = None
         self._inline_calc_suggestion: Optional[Dict[str, Any]] = None
 
@@ -3333,25 +3723,46 @@ class ScientificNoteEditor(QTextEdit):
         md = re.sub(r"\n?\ufffc\n?", "\n", md).replace("\ufffc", "")
         return md
 
-    def _serialize_table_to_md(self, table: QTextTable) -> List[str]:
+    def _serialize_table_to_md(
+        self,
+        table: QTextTable,
+        row_range: Optional[Tuple[int, int]] = None,
+        col_range: Optional[Tuple[int, int]] = None,
+    ) -> List[str]:
         rows_md: List[str] = []
         nrows = table.rows()
         ncols = table.columns()
-        for r in range(nrows):
+        r0, r1 = row_range if row_range is not None else (0, nrows - 1)
+        c0, c1 = col_range if col_range is not None else (0, ncols - 1)
+        r0 = max(0, r0)
+        r1 = min(nrows - 1, r1)
+        c0 = max(0, c0)
+        c1 = min(ncols - 1, c1)
+        for idx_r, r in enumerate(range(r0, r1 + 1)):
             cells = []
-            for c in range(ncols):
+            for c in range(c0, c1 + 1):
                 cell = table.cellAt(r, c)
-                txt = cell.firstCursorPosition().block().text().replace("|", "\\|").strip()
-                cells.append(txt)
+                cell_parts: List[str] = []
+                b = cell.firstCursorPosition().block()
+                last_b = cell.lastCursorPosition().block()
+                while b.isValid():
+                    cell_parts.append(self._serialize_block_slice_to_md(b).replace("|", "\\|").strip())
+                    if b == last_b:
+                        break
+                    b = b.next()
+                cells.append(" ".join(p for p in cell_parts if p).strip())
             rows_md.append("| " + " | ".join(cells) + " |")
-            if r == 0:
-                rows_md.append("| " + " | ".join(["---"] * ncols) + " |")
+            if idx_r == 0:
+                rows_md.append("| " + " | ".join(["---"] * len(cells)) + " |")
         return rows_md
 
-    def _serialize_block_to_md(self, block) -> str:
-        kind = block.blockFormat().property(PROP_BLOCK_KIND)
-        # Controlla se il blocco contiene immagini LaTeX renderizzate (PROP_LATEX_SOURCE)
-        # e serializza tutti gli stili inline WYSIWYG coalescendo frammenti contigui identici.
+    def _serialize_block_slice_to_md(
+        self,
+        block,
+        start_pos: Optional[int] = None,
+        end_pos: Optional[int] = None,
+    ) -> str:
+        """Serializza in Markdown inline i frammenti di un blocco (opzionalmente ritagliati su [start_pos, end_pos])."""
         parts: List[str] = []
         run_txt: List[str] = []
         run_key: Tuple[bool, bool, bool, bool, str, int, str, str] = (False, False, False, False, "", 0, "", "")
@@ -3389,6 +3800,13 @@ class ScientificNoteEditor(QTextEdit):
         while not fit.atEnd():
             frag = fit.fragment()
             if frag.isValid():
+                f_start = frag.position()
+                f_end = f_start + frag.length()
+                if start_pos is not None and f_end <= start_pos:
+                    fit += 1
+                    continue
+                if end_pos is not None and f_start >= end_pos:
+                    break
                 cf = frag.charFormat()
                 if cf.hasProperty(PROP_LATEX_SOURCE):
                     _flush_run()
@@ -3396,8 +3814,20 @@ class ScientificNoteEditor(QTextEdit):
                     tex_src = str(cf.property(PROP_LATEX_SOURCE) or "").strip()
                     if tex_src:
                         parts.append(f"$$\n{tex_src}\n$$")
+                elif cf.hasProperty(PROP_IMAGE_REL_PATH):
+                    _flush_run()
+                    run_key = (False, False, False, False, "", 0, "", "")
+                    rel_p = str(cf.property(PROP_IMAGE_REL_PATH) or "").strip()
+                    alt_txt = str(cf.property(PROP_IMAGE_ALT) or "Screenshot").strip() or "Screenshot"
+                    if rel_p:
+                        parts.append(f"![{alt_txt}]({rel_p})")
                 else:
-                    t = frag.text().replace("\ufffc", "")
+                    raw_t = frag.text()
+                    if start_pos is not None or end_pos is not None:
+                        clip_s = max(0, (start_pos - f_start) if start_pos is not None else 0)
+                        clip_e = min(len(raw_t), (end_pos - f_start) if end_pos is not None else len(raw_t))
+                        raw_t = raw_t[clip_s:clip_e]
+                    t = raw_t.replace("\ufffc", "")
                     if t:
                         hl_hex = str(cf.property(PROP_INLINE_HIGHLIGHT) or "").strip()
                         col_hex = str(cf.property(PROP_INLINE_COLOR) or "").strip()
@@ -3420,7 +3850,19 @@ class ScientificNoteEditor(QTextEdit):
                         run_txt.append(t)
             fit += 1
         _flush_run()
-        txt = "".join(parts)
+        return "".join(parts)
+
+    def _serialize_block_to_md(
+        self,
+        block,
+        start_pos: Optional[int] = None,
+        end_pos: Optional[int] = None,
+        include_block_prefix: bool = True,
+    ) -> str:
+        kind = block.blockFormat().property(PROP_BLOCK_KIND)
+        txt = self._serialize_block_slice_to_md(block, start_pos=start_pos, end_pos=end_pos)
+        if not include_block_prefix:
+            return txt
 
         if kind == "h1":
             return f"# {txt}"
@@ -3441,6 +3883,12 @@ class ScientificNoteEditor(QTextEdit):
         if kind == "bullet":
             indent_lvl = max(0, min(4, int(block.blockFormat().property(PROP_BULLET_INDENT) or 0)))
             return f"{'  ' * indent_lvl}- {txt}"
+        if kind == "status":
+            st_key = str(block.blockFormat().property(PROP_STATUS_VALUE) or "todo").strip().lower()
+            if st_key not in STATUS_STATE_MAP:
+                st_key = "todo"
+            indent_lvl = max(0, min(4, int(block.blockFormat().property(PROP_STATUS_INDENT) or 0)))
+            return f"{'  ' * indent_lvl}- [status:{st_key}] {txt}"
         if kind == "todo":
             checked = bool(block.blockFormat().property(PROP_TODO_CHECKED))
             indent_lvl = int(block.blockFormat().property(PROP_TODO_INDENT) or 0)
@@ -3461,6 +3909,138 @@ class ScientificNoteEditor(QTextEdit):
                 return f"[📄 {fname}]({fpath})"
             return "> 📤 Upload or embed a file"
         return txt
+
+    def _selection_to_markdown(self, cursor: QTextCursor) -> str:
+        """Serializza in Markdown strutturato la selezione corrente (To-Do, Stato, Titoli, Liste, Inline, Tabelle)."""
+        if cursor is None or not cursor.hasSelection():
+            return ""
+        doc = self.document()
+        s_pos = min(cursor.selectionStart(), cursor.selectionEnd())
+        e_pos = max(cursor.selectionStart(), cursor.selectionEnd())
+        if s_pos >= e_pos:
+            return ""
+
+        start_cur = QTextCursor(doc)
+        start_cur.setPosition(s_pos)
+        end_cur = QTextCursor(doc)
+        end_cur.setPosition(e_pos)
+
+        start_tbl = start_cur.currentTable()
+        end_tbl = end_cur.currentTable()
+        if start_tbl is not None and start_tbl == end_tbl:
+            if cursor.hasComplexSelection():
+                first_row, num_rows, first_col, num_cols = cursor.selectedTableCells()
+                return "\n".join(
+                    self._serialize_table_to_md(
+                        start_tbl,
+                        row_range=(first_row, first_row + num_rows - 1),
+                        col_range=(first_col, first_col + num_cols - 1),
+                    )
+                )
+            s_blk = start_cur.block()
+            e_blk = end_cur.block()
+            if s_blk == e_blk:
+                return self._serialize_block_slice_to_md(s_blk, start_pos=s_pos, end_pos=e_pos)
+
+        start_frame = start_cur.currentFrame()
+        end_frame = end_cur.currentFrame()
+        if (
+            start_frame is not None
+            and start_frame == end_frame
+            and start_frame.frameFormat().hasProperty(PROP_FRAME_KIND)
+        ):
+            if s_pos <= start_frame.firstPosition() and e_pos >= start_frame.lastPosition():
+                lang = start_frame.frameFormat().property(PROP_FRAME_KIND) or "python"
+                c_lines: List[str] = []
+                fit = start_frame.begin()
+                while not fit.atEnd():
+                    fb = fit.currentBlock()
+                    if fb.isValid():
+                        c_lines.append(fb.text())
+                    fit += 1
+                return "\n".join([f"```{lang}", *c_lines, "```"])
+            return cursor.selectedText().replace("\u2029", "\n")
+
+        start_blk = doc.findBlock(s_pos)
+        end_blk = doc.findBlock(e_pos)
+        if not start_blk.isValid():
+            return cursor.selectedText().replace("\u2029", "\n")
+
+        if start_blk == end_blk:
+            blk_len = max(0, start_blk.length() - 1)
+            full_blk = (s_pos <= start_blk.position()) and (e_pos >= start_blk.position() + blk_len)
+            return self._serialize_block_to_md(
+                start_blk,
+                start_pos=s_pos,
+                end_pos=e_pos,
+                include_block_prefix=full_blk,
+            )
+
+        out_lines: List[str] = []
+        seen_tables: set = set()
+        seen_frames: set = set()
+        blk = start_blk
+        while blk.isValid():
+            if blk == end_blk and e_pos <= blk.position():
+                break
+            bc = QTextCursor(blk)
+            tbl = bc.currentTable()
+            if tbl is not None:
+                if id(tbl) not in seen_tables:
+                    seen_tables.add(id(tbl))
+                    out_lines.extend(self._serialize_table_to_md(tbl))
+                if blk == end_blk:
+                    break
+                blk = blk.next()
+                continue
+            fr = bc.currentFrame()
+            if fr is not None and fr.frameFormat().hasProperty(PROP_FRAME_KIND):
+                if id(fr) not in seen_frames:
+                    seen_frames.add(id(fr))
+                    lang = fr.frameFormat().property(PROP_FRAME_KIND) or "python"
+                    out_lines.append(f"```{lang}")
+                    fit = fr.begin()
+                    while not fit.atEnd():
+                        fb = fit.currentBlock()
+                        if fb.isValid():
+                            out_lines.append(fb.text())
+                        fit += 1
+                    out_lines.append("```")
+                if blk == end_blk:
+                    break
+                blk = blk.next()
+                continue
+
+            b_s = s_pos if blk == start_blk else None
+            b_e = e_pos if blk == end_blk else None
+            inc_prefix = (s_pos <= blk.position()) if blk == start_blk else True
+            out_lines.append(
+                self._serialize_block_to_md(
+                    blk,
+                    start_pos=b_s,
+                    end_pos=b_e,
+                    include_block_prefix=inc_prefix,
+                )
+            )
+            if blk == end_blk:
+                break
+            blk = blk.next()
+        return "\n".join(out_lines)
+
+    def createMimeDataFromSelection(self) -> QMimeData:
+        base_mime = super().createMimeDataFromSelection()
+        if not self._is_studio_view:
+            cur = self.textCursor()
+            if cur.hasSelection():
+                md = self._selection_to_markdown(cur)
+                if md != "":
+                    mime = QMimeData()
+                    mime.setData(FLOWNOTES_MD_MIME, md.encode("utf-8"))
+                    mime.setText(md)
+                    if base_mime is not None and base_mime.hasHtml():
+                        mime.setHtml(base_mime.html())
+                    return mime
+        return base_mime
 
     def get_markdown_text(self) -> str:
         if self._is_studio_view:
@@ -3490,16 +4070,33 @@ class ScientificNoteEditor(QTextEdit):
             self._internal_update = False
 
     def _populate_wysiwyg_document(self, md_text: str):
-        """Ricostruisce blocchi reali Notion (QTextTable, QTextFrame, Quote, To-Do, File, Immagini) da Markdown."""
+        """Ricostruisce blocchi reali Notion (QTextTable, QTextFrame, Quote, To-Do, Stato, File, Immagini) da Markdown."""
         self.clear()
         cursor = self.textCursor()
         lines = (md_text or "").splitlines()
+        self._insert_markdown_lines_at_cursor(
+            cursor,
+            lines,
+            reuse_first_block=True,
+            reading_defaults=self._reading_mode,
+        )
+        cursor.movePosition(QTextCursor.MoveOperation.Start)
+        self.setTextCursor(cursor)
+
+    def _insert_markdown_lines_at_cursor(
+        self,
+        cursor: QTextCursor,
+        lines: List[str],
+        reuse_first_block: bool = True,
+        reading_defaults: bool = False,
+    ):
+        """Parsa righe Markdown/LaTeX al cursore creando veri blocchi WYSIWYG (To-Do, Stato, Titoli, Tabelle, Liste, Immagini)."""
         i = 0
-        first_block = True
+        first_block = bool(reuse_first_block)
 
         def _default_block_format() -> QTextBlockFormat:
             bf = QTextBlockFormat()
-            if self._reading_mode:
+            if reading_defaults:
                 bf.setLineHeight(135.0, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
                 bf.setBottomMargin(4)
             return bf
@@ -3509,7 +4106,11 @@ class ScientificNoteEditor(QTextEdit):
             if not first_block:
                 cursor.insertBlock()
             cursor.setBlockFormat(_default_block_format())
-            cursor.setCharFormat(QTextCharFormat())
+            clean_cf = QTextCharFormat()
+            clean_cf.clearForeground()
+            cursor.setBlockCharFormat(clean_cf)
+            cursor.setCharFormat(clean_cf)
+            cursor.block().setUserData(None)
             first_block = False
 
         while i < len(lines):
@@ -3529,7 +4130,6 @@ class ScientificNoteEditor(QTextEdit):
                     cursor.setBlockFormat(QTextBlockFormat())
                 first_block = False
                 self._insert_code_frame_at_cursor(cursor, "\n".join(code_lines), lang=lang, add_trailing_block=False)
-                # Sposta il cursore dopo il frame per i blocchi successivi
                 cur_f = cursor.currentFrame()
                 if cur_f is not None and cur_f != self.document().rootFrame():
                     cursor = cur_f.lastCursorPosition()
@@ -3651,6 +4251,20 @@ class ScientificNoteEditor(QTextEdit):
                 i += 1
                 continue
 
+            # 6a. Blocco Stato stile Notion (- [status:in_progress] ...) — separato dai To-Do normali
+            status_m = re.match(r"^(\s*)[-*]\s+\[status:([a-z_]+)\]\s*(.*)$", line)
+            if status_m:
+                _ensure_new_block()
+                indent_lvl = min(4, len(status_m.group(1).replace("\t", "  ")) // 2)
+                self._apply_status_block_at_cursor(
+                    cursor,
+                    status_m.group(3),
+                    status=status_m.group(2),
+                    indent_level=indent_lvl,
+                )
+                i += 1
+                continue
+
             # 6. Blocco To-Do (- [ ] o - [x], con supporto indentazione annidata)
             todo_m = re.match(r"^(\s*)[-*]\s+\[([ xX])\]\s*(.*)$", line)
             if todo_m:
@@ -3671,26 +4285,10 @@ class ScientificNoteEditor(QTextEdit):
                     i += 1
                     continue
 
-            # 7. Testo normale + eventuale anteprima immagine inline
+            # 7. Testo normale (inclusa eventuale immagine inline ![alt](path))
             _ensure_new_block()
             self._insert_inline_formatted_text(cursor, line)
-            img_m = re.match(r"^!\[(.*?)\]\((.+?)\)\s*$", stripped)
-            if img_m:
-                rel_or_abs = img_m.group(2).strip()
-                abs_p = (
-                    rel_or_abs
-                    if os.path.isabs(rel_or_abs)
-                    else os.path.abspath(os.path.join(BASE_DATA_DIR, rel_or_abs))
-                )
-                if os.path.exists(abs_p):
-                    qimg = QImage(abs_p)
-                    if not qimg.isNull():
-                        cursor.insertText("\n")
-                        self._insert_scaled_qimage_at_cursor(cursor, qimg, abs_p)
             i += 1
-
-        cursor.movePosition(QTextCursor.MoveOperation.Start)
-        self.setTextCursor(cursor)
 
     # -----------------------------------------------------------------
     # COSTRUTTORI BLOCCHI WYSIWYG NOTION
@@ -3888,6 +4486,7 @@ class ScientificNoteEditor(QTextEdit):
         self,
         cf: QTextCharFormat,
         preserve_block_bold: bool = False,
+        preserve_base_strike: bool = False,
     ):
         """Applica sul QTextCharFormat i veri attributi visivi Qt delle proprietà inline."""
         is_b = bool(cf.property(PROP_INLINE_BOLD))
@@ -3906,7 +4505,7 @@ class ScientificNoteEditor(QTextEdit):
 
         cf.setFontItalic(is_i)
         cf.setFontUnderline(is_u)
-        cf.setFontStrikeOut(is_s)
+        cf.setFontStrikeOut(is_s or preserve_base_strike)
 
         if script == "sub":
             cf.setVerticalAlignment(QTextCharFormat.VerticalAlignment.AlignSubScript)
@@ -3925,6 +4524,8 @@ class ScientificNoteEditor(QTextEdit):
         if col_hex:
             cf.setForeground(QColor(col_hex))
 
+    _INLINE_IMAGE_MD_RE = re.compile(r"!\[([^\]\n]*)\]\(([^)\n]+)\)")
+
     def _insert_inline_formatted_text(
         self,
         cursor: QTextCursor,
@@ -3936,29 +4537,64 @@ class ScientificNoteEditor(QTextEdit):
             cursor.setCharFormat(base)
             return
         preserve_bold = base.fontWeight() >= QFont.Weight.DemiBold
-        for chunk, st in self._parse_inline_markup_runs(text):
-            if not chunk:
-                continue
-            cf = QTextCharFormat(base)
-            if st.get("hl"):
-                cf.setProperty(PROP_INLINE_HIGHLIGHT, st["hl"])
-            if st.get("col"):
-                cf.setProperty(PROP_INLINE_COLOR, st["col"])
-            if st.get("bold"):
-                cf.setProperty(PROP_INLINE_BOLD, True)
-            if st.get("italic"):
-                cf.setProperty(PROP_INLINE_ITALIC, True)
-            if st.get("underline"):
-                cf.setProperty(PROP_INLINE_UNDERLINE, True)
-            if st.get("strike"):
-                cf.setProperty(PROP_INLINE_STRIKE, True)
-            if st.get("script") in ("sub", "sup"):
-                cf.setProperty(PROP_INLINE_SCRIPT, st["script"])
-            fsz = int(st.get("font_size") or 0)
-            if 1 <= fsz <= 100:
-                cf.setProperty(PROP_INLINE_FONT_SIZE, fsz)
-            self._apply_inline_visuals_to_format(cf, preserve_block_bold=preserve_bold)
-            cursor.insertText(chunk, cf)
+        preserve_strike = bool(base.fontStrikeOut())
+        blk_kind = str(cursor.block().blockFormat().property(PROP_BLOCK_KIND) or "")
+        compact_img_max = 340 if blk_kind in ("todo", "status", "bullet", "quote", "callout") else MAX_INLINE_IMAGE_WIDTH
+
+        def _insert_text_runs(segment_str: str):
+            for chunk, st in self._parse_inline_markup_runs(segment_str):
+                if not chunk:
+                    continue
+                cf = QTextCharFormat(base)
+                if st.get("hl"):
+                    cf.setProperty(PROP_INLINE_HIGHLIGHT, st["hl"])
+                if st.get("col"):
+                    cf.setProperty(PROP_INLINE_COLOR, st["col"])
+                if st.get("bold"):
+                    cf.setProperty(PROP_INLINE_BOLD, True)
+                if st.get("italic"):
+                    cf.setProperty(PROP_INLINE_ITALIC, True)
+                if st.get("underline"):
+                    cf.setProperty(PROP_INLINE_UNDERLINE, True)
+                if st.get("strike"):
+                    cf.setProperty(PROP_INLINE_STRIKE, True)
+                if st.get("script") in ("sub", "sup"):
+                    cf.setProperty(PROP_INLINE_SCRIPT, st["script"])
+                fsz = int(st.get("font_size") or 0)
+                if 1 <= fsz <= 100:
+                    cf.setProperty(PROP_INLINE_FONT_SIZE, fsz)
+                self._apply_inline_visuals_to_format(
+                    cf,
+                    preserve_block_bold=preserve_bold,
+                    preserve_base_strike=preserve_strike,
+                )
+                cursor.insertText(chunk, cf)
+
+        pos = 0
+        for img_m in self._INLINE_IMAGE_MD_RE.finditer(text):
+            if img_m.start() > pos:
+                _insert_text_runs(text[pos:img_m.start()])
+            alt_txt = (img_m.group(1) or "Screenshot").strip() or "Screenshot"
+            raw_p = img_m.group(2).strip()
+            abs_p = _resolve_note_image_abs_path(raw_p, BASE_DATA_DIR)
+            if abs_p and os.path.exists(abs_p):
+                qimg = QImage(abs_p)
+                if not qimg.isNull():
+                    self._insert_scaled_qimage_at_cursor(
+                        cursor,
+                        qimg,
+                        abs_p,
+                        rel_path=_to_note_image_rel_path(abs_p) if not raw_p.startswith("note_media/") else raw_p,
+                        alt=alt_txt,
+                        max_width=compact_img_max,
+                    )
+                else:
+                    cursor.insertText(f"[Immagine non valida: {alt_txt}]", base)
+            else:
+                cursor.insertText(f"[Immagine mancante: {alt_txt}]", base)
+            pos = img_m.end()
+        if pos < len(text):
+            _insert_text_runs(text[pos:])
         cursor.setCharFormat(base)
 
     def _apply_quote_block_at_cursor(self, cursor: QTextCursor, text: str = ""):
@@ -4075,16 +4711,100 @@ class ScientificNoteEditor(QTextEdit):
         cursor.setBlockCharFormat(txt_fmt)
         cursor.setCharFormat(txt_fmt)
         if text:
-            if checked:
-                cursor.insertText(text, txt_fmt)
-            else:
-                self._insert_inline_formatted_text(cursor, text, base_fmt=txt_fmt)
+            self._insert_inline_formatted_text(cursor, text, base_fmt=txt_fmt)
         elif not checked and cursor.block().text():
             # Se il blocco appena creato contiene testo splittato da un to-do barrato, ripulisce lo strikeout
             clean_c = QTextCursor(cursor.block())
             clean_c.movePosition(QTextCursor.MoveOperation.StartOfBlock)
             clean_c.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
             clean_c.setCharFormat(txt_fmt)
+
+    def _status_left_margin(self, indent_level: int = 0) -> float:
+        lvl = max(0, min(4, int(indent_level or 0)))
+        return 96.0 + lvl * 22.0
+
+    def _apply_status_block_at_cursor(
+        self,
+        cursor: QTextCursor,
+        text: str = "",
+        status: str = "todo",
+        indent_level: int = 0,
+    ):
+        st_key = (status or "todo").strip().lower()
+        if st_key not in STATUS_STATE_MAP:
+            st_key = "todo"
+        lvl = max(0, min(4, int(indent_level or 0)))
+        bf = QTextBlockFormat()
+        bf.setTopMargin(5)
+        bf.setBottomMargin(5)
+        bf.setLeftMargin(self._status_left_margin(lvl))
+        bf.setProperty(PROP_BLOCK_KIND, "status")
+        bf.setProperty(PROP_STATUS_VALUE, st_key)
+        bf.setProperty(PROP_STATUS_INDENT, lvl)
+        cursor.setBlockFormat(bf)
+        cursor.block().setUserData(BlockUserData("status"))
+
+        txt_fmt = QTextCharFormat()
+        txt_fmt.setFontStrikeOut(False)
+        txt_fmt.clearForeground()
+        cursor.setBlockCharFormat(txt_fmt)
+        cursor.setCharFormat(txt_fmt)
+        if text:
+            self._insert_inline_formatted_text(cursor, text, base_fmt=txt_fmt)
+
+    def _set_status_block_value(self, block, new_status: str):
+        if not block.isValid() or block.blockFormat().property(PROP_BLOCK_KIND) != "status":
+            return
+        st_key = (new_status or "todo").strip().lower()
+        if st_key not in STATUS_STATE_MAP:
+            st_key = "todo"
+        bf = block.blockFormat()
+        bf.setProperty(PROP_STATUS_VALUE, st_key)
+        self._internal_update = True
+        try:
+            c = QTextCursor(block)
+            c.beginEditBlock()
+            c.setBlockFormat(bf)
+            c.endEditBlock()
+        finally:
+            self._internal_update = False
+        self.viewport().update()
+        self._on_internal_text_changed()
+
+    def _cycle_status_block(self, block):
+        if not block.isValid() or block.blockFormat().property(PROP_BLOCK_KIND) != "status":
+            return
+        cur_st = str(block.blockFormat().property(PROP_STATUS_VALUE) or "todo").strip().lower()
+        if cur_st not in STATUS_STATE_ORDER:
+            nxt = STATUS_STATE_ORDER[0]
+        else:
+            nxt = STATUS_STATE_ORDER[(STATUS_STATE_ORDER.index(cur_st) + 1) % len(STATUS_STATE_ORDER)]
+        self._set_status_block_value(block, nxt)
+
+    def _set_status_indent(self, block, delta: int) -> bool:
+        """Aumenta o riduce il livello di indentazione (0..4) di un blocco Stato."""
+        if not block.isValid() or block.blockFormat().property(PROP_BLOCK_KIND) != "status":
+            return False
+        bf = block.blockFormat()
+        cur_lvl = int(bf.property(PROP_STATUS_INDENT) or 0)
+        new_lvl = max(0, min(4, cur_lvl + int(delta)))
+        if new_lvl == cur_lvl:
+            return False
+        bf.setProperty(PROP_STATUS_INDENT, new_lvl)
+        bf.setLeftMargin(self._status_left_margin(new_lvl))
+        self._internal_update = True
+        try:
+            c = QTextCursor(block)
+            c.setBlockFormat(bf)
+        finally:
+            self._internal_update = False
+        self.viewport().update()
+        self._on_internal_text_changed()
+        return True
+
+    def toggle_status_block(self):
+        """Attiva/disattiva il blocco Stato stile Notion (separato dal To-Do normale)."""
+        self._toggle_special_block_kind("status")
 
     def _bullet_left_margin(self, indent_level: int = 0) -> float:
         lvl = max(0, min(4, int(indent_level or 0)))
@@ -4554,6 +5274,8 @@ class ScientificNoteEditor(QTextEdit):
                 blk.setUserData(None)
             elif target_kind == "todo":
                 self._apply_todo_block_at_cursor(bc, text="", checked=False, indent_level=0)
+            elif target_kind == "status":
+                self._apply_status_block_at_cursor(bc, text="", status="todo", indent_level=0)
             elif target_kind == "quote":
                 self._apply_quote_block_at_cursor(bc, text="")
             elif target_kind == "callout":
@@ -4594,7 +5316,7 @@ class ScientificNoteEditor(QTextEdit):
                     bc.movePosition(QTextCursor.MoveOperation.Right, QTextCursor.MoveMode.KeepAnchor, len(m.group(1)))
                     bc.removeSelectedText()
             else:
-                if blk.blockFormat().property(PROP_BLOCK_KIND) in ("bullet", "todo"):
+                if blk.blockFormat().property(PROP_BLOCK_KIND) in ("bullet", "todo", "status"):
                     bc.setBlockFormat(QTextBlockFormat())
                     blk.setUserData(None)
                 if not re.match(r"^\s*\d+\.\s+", txt):
@@ -4617,6 +5339,9 @@ class ScientificNoteEditor(QTextEdit):
             return
         if kind == "todo":
             self._set_todo_indent(blk, delta)
+            return
+        if kind == "status":
+            self._set_status_indent(blk, delta)
             return
         bf = blk.blockFormat()
         cur_m = float(bf.leftMargin() or 0.0)
@@ -4983,22 +5708,37 @@ class ScientificNoteEditor(QTextEdit):
         else:
             cursor.insertText("📤 Upload or embed a file", cf)
 
-    def _insert_scaled_qimage_at_cursor(self, cursor: QTextCursor, qimg: QImage, image_path: str):
+    def _insert_scaled_qimage_at_cursor(
+        self,
+        cursor: QTextCursor,
+        qimg: QImage,
+        image_path: str,
+        rel_path: str = "",
+        alt: str = "Screenshot",
+        max_width: Optional[int] = None,
+    ):
         w = qimg.width()
         h = qimg.height()
-        if w > MAX_INLINE_IMAGE_WIDTH and w > 0:
-            ratio = MAX_INLINE_IMAGE_WIDTH / float(w)
-            w = MAX_INLINE_IMAGE_WIDTH
+        cap_w = int(max_width or MAX_INLINE_IMAGE_WIDTH)
+        if w > cap_w and w > 0:
+            ratio = cap_w / float(w)
+            w = cap_w
             h = max(1, int(h * ratio))
+        uri = QUrl.fromLocalFile(image_path)
         self.document().addResource(
             QTextDocument.ResourceType.ImageResource,
-            QUrl.fromLocalFile(image_path),
+            uri,
             qimg,
         )
         fmt = QTextImageFormat()
-        fmt.setName(QUrl.fromLocalFile(image_path).toString())
+        fmt.setName(uri.toString())
         fmt.setWidth(w)
         fmt.setHeight(h)
+        stored_rel = (rel_path or _to_note_image_rel_path(image_path)).strip()
+        if stored_rel:
+            fmt.setProperty(PROP_IMAGE_REL_PATH, stored_rel)
+        fmt.setProperty(PROP_IMAGE_ALT, (alt or "Screenshot").strip() or "Screenshot")
+        fmt.setToolTip("Clicca per ispezionare l'immagine o rimuoverla dalla nota")
         cursor.insertImage(fmt)
 
     # -----------------------------------------------------------------
@@ -5077,8 +5817,9 @@ class ScientificNoteEditor(QTextEdit):
                         if code_id and code_id in self._code_output_panels:
                             visible_code_panel_rects[code_id] = draw_rect
 
-        # 2. Disegna barra verticale Quote (3px), Callout, File, AI Note, Checkbox To-Do, Pallini Elenco
+        # 2. Disegna barra verticale Quote (3px), Callout, File, AI Note, Checkbox To-Do, Pillola Stato, Pallini Elenco
         pending_todo_boxes: List[Tuple[QRectF, QRectF, bool, int]] = []
+        pending_status_pills: List[Tuple[QRectF, QRectF, str, int]] = []
         pending_bullet_dots: List[Tuple[float, float, int]] = []
         block = self.document().begin()
         while block.isValid():
@@ -5097,6 +5838,26 @@ class ScientificNoteEditor(QTextEdit):
                     cx = hx + doc_m + max(7.0, left_m - 13.0)
                     cy = b_rect.top() + line_h / 2.0
                     pending_bullet_dots.append((cx, cy, indent_lvl))
+            elif kind == "status":
+                b_rect = doc_layout.blockBoundingRect(block).translated(hx, vy)
+                if b_rect.bottom() >= -10 and b_rect.top() <= vp_rect.height() + 10:
+                    bf = block.blockFormat()
+                    st_val = str(bf.property(PROP_STATUS_VALUE) or "todo").strip().lower()
+                    if st_val not in STATUS_STATE_MAP:
+                        st_val = "todo"
+                    left_m = float(bf.leftMargin() or 96.0)
+                    doc_m = float(self.document().documentMargin() or 0.0)
+                    line_h = b_rect.height()
+                    blk_lay = block.layout()
+                    if blk_lay is not None and blk_lay.lineCount() > 0:
+                        line_h = float(blk_lay.lineAt(0).height() or line_h)
+                    pill_w = 78.0
+                    pill_h = 20.0
+                    pill_x = hx + doc_m + max(4.0, left_m - 88.0)
+                    pill_y = b_rect.top() + max(0.0, (line_h - pill_h) / 2.0)
+                    pill_rect = QRectF(pill_x, pill_y, pill_w, pill_h)
+                    hit_rect = pill_rect.adjusted(-3.0, -3.0, 3.0, 3.0)
+                    pending_status_pills.append((pill_rect, hit_rect, st_val, block.blockNumber()))
             elif kind == "todo":
                 b_rect = doc_layout.blockBoundingRect(block).translated(hx, vy)
                 if b_rect.bottom() >= -10 and b_rect.top() <= vp_rect.height() + 10:
@@ -5269,6 +6030,37 @@ class ScientificNoteEditor(QTextEdit):
                                     del_idx = len(self._block_action_rects)
                                     self._block_action_rects.append((del_rect, "delete_matrix", frag.position()))
                                     self._draw_delete_badge(fg_painter, del_rect, self._hovered_action_idx == del_idx)
+                        elif cf.hasProperty(PROP_IMAGE_REL_PATH):
+                            img_fmt = cf.toImageFormat()
+                            i_rect = self._matrix_rect_in_viewport(
+                                frag.position(), img_fmt.width(), img_fmt.height()
+                            )
+                            if self._hovered_image_pos == frag.position():
+                                hl_pen = QPen(QColor(self._sync_accent_color), 1.3, Qt.PenStyle.DashLine)
+                                fg_painter.setPen(hl_pen)
+                                fg_painter.setBrush(Qt.BrushStyle.NoBrush)
+                                fg_painter.drawRoundedRect(i_rect.adjusted(-2, -2, 2, 2), 6.0, 6.0)
+
+                                btn_y = max(4.0, i_rect.top() + 6.0)
+                                insp_rect = QRectF(max(4.0, i_rect.right() - 96.0), btn_y, 70.0, 20.0)
+                                del_rect = QRectF(max(78.0, i_rect.right() - 22.0), btn_y, 18.0, 20.0)
+
+                                insp_idx = len(self._block_action_rects)
+                                self._block_action_rects.append((insp_rect, "inspect_image", frag.position()))
+                                i_hov = (self._hovered_action_idx == insp_idx)
+                                fg_painter.setPen(Qt.PenStyle.NoPen)
+                                fg_painter.setBrush(QBrush(QColor("#4F46E5" if i_hov else "#1E293B")))
+                                fg_painter.drawRoundedRect(insp_rect, 4.0, 4.0)
+                                fg_painter.setPen(QPen(QColor("#FFFFFF")))
+                                inf = QFont(self.font())
+                                inf.setPointSizeF(8.2)
+                                inf.setWeight(QFont.Weight.DemiBold)
+                                fg_painter.setFont(inf)
+                                fg_painter.drawText(insp_rect, Qt.AlignmentFlag.AlignCenter, "Ispeziona")
+
+                                del_idx = len(self._block_action_rects)
+                                self._block_action_rects.append((del_rect, "delete_image", frag.position()))
+                                self._draw_delete_badge(fg_painter, del_rect, self._hovered_action_idx == del_idx)
                     fit += 1
             block = block.next()
 
@@ -5326,6 +6118,36 @@ class ScientificNoteEditor(QTextEdit):
                 fg_painter.setPen(Qt.PenStyle.NoPen)
                 fg_painter.setBrush(QBrush(bullet_col))
                 fg_painter.drawRoundedRect(QRectF(cx - 2.2, cy - 2.2, 4.4, 4.4), 1.0, 1.0)
+
+        # 4b-ter. Disegna pillole stato interattive nel margine sinistro dei blocchi Stato (/stato)
+        for pill_rect, hit_rect, st_val, blk_num in pending_status_pills:
+            st_idx = len(self._block_action_rects)
+            self._block_action_rects.append((hit_rect, "cycle_status", blk_num))
+            is_hov = (self._hovered_action_idx == st_idx)
+            st_label, st_hex = STATUS_STATE_MAP.get(st_val, ("Da fare", "#64748B"))
+            st_col = QColor(st_hex)
+            bg_col = QColor(st_col)
+            bg_col.setAlpha((64 if is_hov else 40) if self._dark_mode else (48 if is_hov else 26))
+            bd_col = QColor(st_col)
+            bd_col.setAlpha(220 if is_hov else 155)
+            fg_painter.setPen(QPen(bd_col, 1.2))
+            fg_painter.setBrush(QBrush(bg_col))
+            fg_painter.drawRoundedRect(pill_rect, 10.0, 10.0)
+
+            dot_cx = pill_rect.left() + 9.0
+            dot_cy = pill_rect.center().y()
+            fg_painter.setPen(Qt.PenStyle.NoPen)
+            fg_painter.setBrush(QBrush(st_col))
+            fg_painter.drawEllipse(QPointF(dot_cx, dot_cy), 3.1, 3.1)
+
+            st_font = QFont(self.font())
+            st_font.setPointSizeF(8.3)
+            st_font.setWeight(QFont.Weight.DemiBold)
+            fg_painter.setFont(st_font)
+            txt_col = st_col.lighter(130) if self._dark_mode else st_col.darker(125)
+            fg_painter.setPen(QPen(txt_col))
+            lbl_rect = QRectF(pill_rect.left() + 14.0, pill_rect.top(), pill_rect.width() - 18.0, pill_rect.height())
+            fg_painter.drawText(lbl_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, st_label)
 
         # 4b. Disegna checkbox vettoriali interattive nel margine sinistro dei blocchi To-Do
         for box_rect, hit_rect, checked, blk_num in pending_todo_boxes:
@@ -5488,6 +6310,48 @@ class ScientificNoteEditor(QTextEdit):
         self.setTextCursor(c)
         self._hovered_matrix_pos = None
         self._on_internal_text_changed()
+
+    def _delete_inline_image_at_pos(self, doc_pos: int) -> bool:
+        """Elimina in modo pulito e undoable il riferimento all'immagine inline alla posizione indicata."""
+        doc = self.document()
+        if doc_pos < 0 or doc_pos >= doc.characterCount() - 1:
+            return False
+        blk = doc.findBlock(doc_pos)
+        del_start = doc_pos
+        del_end = doc_pos + 1
+        if blk.isValid():
+            pos_in_blk = doc_pos - blk.position()
+            blk_txt = blk.text()
+            if pos_in_blk > 0 and pos_in_blk - 1 < len(blk_txt) and blk_txt[pos_in_blk - 1] == " ":
+                # Se lo spazio era stato aggiunto solo per separare testo e immagine a fine riga, puliscilo
+                if pos_in_blk + 1 >= len(blk_txt) or blk_txt[pos_in_blk + 1] == " ":
+                    del_start = doc_pos - 1
+        c = QTextCursor(doc)
+        c.beginEditBlock()
+        c.setPosition(del_start)
+        c.setPosition(del_end, QTextCursor.MoveMode.KeepAnchor)
+        c.removeSelectedText()
+        c.endEditBlock()
+        self.setTextCursor(c)
+        self._hovered_image_pos = None
+        self.viewport().update()
+        self._on_internal_text_changed()
+        return True
+
+    def _open_image_inspector(self, frag_pos: int, rel_path: str, alt: str = "Screenshot"):
+        """Apre il lightbox di ispezione immagine con zoom, copia, apertura file e rimozione riferimento."""
+        abs_p = _resolve_note_image_abs_path(rel_path, BASE_DATA_DIR)
+        dlg = ImageInspectorDialog(
+            abs_p,
+            alt_text=alt,
+            dark_mode=self._dark_mode,
+            reading_mode=self._reading_mode,
+            read_only=self.isReadOnly(),
+            parent=self,
+        )
+        dlg.exec()
+        if dlg.remove_requested and not self.isReadOnly():
+            self._delete_inline_image_at_pos(frag_pos)
 
     def _close_inline_matrix_editor(self):
         if self._inline_matrix_editor is not None:
@@ -5966,7 +6830,7 @@ class ScientificNoteEditor(QTextEdit):
     # INCOLLA IMMAGINI (Ctrl+V) E DRAG & DROP
     # -----------------------------------------------------------------
     def canInsertFromMimeData(self, source: QMimeData) -> bool:
-        if source.hasImage():
+        if source.hasImage() or source.hasFormat(FLOWNOTES_MD_MIME):
             return True
         if source.hasUrls():
             for url in source.urls():
@@ -5975,6 +6839,27 @@ class ScientificNoteEditor(QTextEdit):
                     if ext in IMAGE_EXTENSIONS:
                         return True
         return super().canInsertFromMimeData(source)
+
+    @staticmethod
+    def _line_has_block_syntax(ln: str) -> bool:
+        s = (ln or "").strip()
+        if not s:
+            return False
+        if re.match(r"^(#{1,4})\s+", ln or ""):
+            return True
+        if re.match(r"^\s*[-*]\s+\[status:([a-z_]+)\]\s*", ln or ""):
+            return True
+        if re.match(r"^\s*[-*]\s+\[([ xX])\]\s*", ln or ""):
+            return True
+        if not re.match(r"^(?:-{3,}|\*{3,}|_{3,})$", s) and re.match(r"^\s*[-*•]\s+", ln or ""):
+            return True
+        if (ln or "").startswith("> ") or s.startswith("```") or s.startswith("$$") or s.startswith(":::ai-note"):
+            return True
+        if s.startswith("|") and "|" in s[1:]:
+            return True
+        if re.match(r"^\[📄\s*.+?\]\(.+?\)\s*$", s):
+            return True
+        return False
 
     def insertFromMimeData(self, source: QMimeData):
         if self._is_studio_view:
@@ -6000,86 +6885,154 @@ class ScientificNoteEditor(QTextEdit):
             if handled:
                 return
 
-        if source.hasText():
-            plain = source.text()
-            if plain:
-                norm_plain = plain.replace("\r\n", "\n").replace("\r", "\n")
-                cur = self.textCursor()
-                blk_kind = cur.block().blockFormat().property(PROP_BLOCK_KIND)
-                cur.beginEditBlock()
-                if blk_kind == "todo" and bool(cur.block().blockFormat().property(PROP_TODO_CHECKED)):
-                    cur.insertText(plain)
-                elif cur.currentFrame() is not None and cur.currentFrame().frameFormat().hasProperty(PROP_FRAME_KIND):
-                    cur.insertText(plain)
-                elif blk_kind in ("h1", "h2", "h3", "h4"):
-                    lvl = int(blk_kind[1])
-                    h_cf = self._heading_char_format(lvl)
-                    lines = norm_plain.split("\n")
-                    first_line = re.sub(r"^#{1,4}\s+", "", lines[0])
-                    cur.setBlockCharFormat(h_cf)
-                    cur.insertText(first_line, h_cf)
-                    for extra_line in lines[1:]:
-                        cur.insertBlock()
-                        cur.setBlockFormat(QTextBlockFormat())
-                        cur.setBlockCharFormat(QTextCharFormat())
-                        cur.setCharFormat(QTextCharFormat())
-                        cur.block().setUserData(None)
-                        hm = re.match(r"^(#{1,4})\s+(.*)$", extra_line)
-                        if hm:
-                            self._apply_heading_block_at_cursor(cur, level=len(hm.group(1)), text=hm.group(2))
-                        else:
-                            clean_cf = QTextCharFormat()
-                            clean_cf.clearForeground()
-                            cur.insertText(extra_line, clean_cf)
-                    cur.endEditBlock()
-                    self.setTextCursor(cur)
-                    self.setCurrentCharFormat(h_cf if len(lines) == 1 else QTextCharFormat())
-                    return
-                else:
-                    is_empty_start = cur.atBlockStart() and cur.block().text() == ""
-                    if is_empty_start and ("\n" in norm_plain or re.match(r"^#{1,4}\s+", norm_plain)):
-                        lines = norm_plain.split("\n")
-                        for idx, ln in enumerate(lines):
-                            if idx > 0:
-                                cur.insertBlock()
-                                cur.setBlockFormat(QTextBlockFormat())
-                                cur.setBlockCharFormat(QTextCharFormat())
-                                cur.setCharFormat(QTextCharFormat())
-                                cur.block().setUserData(None)
-                            hm = re.match(r"^(#{1,4})\s+(.*)$", ln)
-                            if hm and cur.atBlockStart() and cur.block().text() == "":
-                                self._apply_heading_block_at_cursor(cur, level=len(hm.group(1)), text=hm.group(2))
-                            else:
-                                clean_cf = QTextCharFormat()
-                                clean_cf.clearForeground()
-                                cur.insertText(ln, clean_cf)
-                    else:
-                        clean_cf = QTextCharFormat()
-                        clean_cf.clearForeground()
-                        cur.insertText(plain, clean_cf)
+        from_flownotes = source.hasFormat(FLOWNOTES_MD_MIME)
+        raw_payload = ""
+        if from_flownotes:
+            try:
+                raw_payload = bytes(source.data(FLOWNOTES_MD_MIME)).decode("utf-8", errors="replace")
+            except Exception:
+                raw_payload = ""
+        if not raw_payload and source.hasText():
+            raw_payload = source.text()
+
+        if raw_payload:
+            norm_plain = raw_payload.replace("\r\n", "\n").replace("\r", "\n")
+            cur = self.textCursor()
+            cur.beginEditBlock()
+            if cur.hasSelection():
+                cur.removeSelectedText()
+
+            blk_kind = cur.block().blockFormat().property(PROP_BLOCK_KIND)
+            if cur.currentFrame() is not None and cur.currentFrame().frameFormat().hasProperty(PROP_FRAME_KIND):
+                cur.insertText(source.text() or norm_plain)
+            elif blk_kind in ("h1", "h2", "h3", "h4"):
+                lvl = int(blk_kind[1])
+                h_cf = self._heading_char_format(lvl)
+                lines = norm_plain.split("\n")
+                first_line = re.sub(r"^#{1,4}\s+", "", lines[0])
+                cur.setBlockCharFormat(h_cf)
+                if first_line:
+                    self._insert_inline_formatted_text(cur, first_line, base_fmt=h_cf)
+                if len(lines) > 1:
+                    self._insert_markdown_lines_at_cursor(
+                        cur,
+                        lines[1:],
+                        reuse_first_block=False,
+                        reading_defaults=self._reading_mode,
+                    )
                 cur.endEditBlock()
                 self.setTextCursor(cur)
+                self.setCurrentCharFormat(h_cf if len(lines) == 1 else QTextCharFormat())
+                self._on_internal_text_changed()
                 return
+            else:
+                lines = norm_plain.split("\n")
+                is_empty_block = cur.atBlockStart() and cur.block().text() == ""
+                first_has_blk = self._line_has_block_syntax(lines[0])
+                if is_empty_block and (
+                    first_has_blk
+                    or len(lines) > 1
+                    or (from_flownotes and not blk_kind)
+                ):
+                    self._insert_markdown_lines_at_cursor(
+                        cur,
+                        lines,
+                        reuse_first_block=True,
+                        reading_defaults=self._reading_mode,
+                    )
+                else:
+                    def _inline_fmt_for_current_block() -> QTextCharFormat:
+                        if blk_kind == "todo" and bool(cur.block().blockFormat().property(PROP_TODO_CHECKED)):
+                            cf = QTextCharFormat()
+                            cf.setFontStrikeOut(True)
+                            cf.setForeground(QColor("#64748B" if self._dark_mode else "#9CA3AF"))
+                            return cf
+                        cf = QTextCharFormat()
+                        cf.clearForeground()
+                        return cf
+
+                    def _strip_same_block_prefix(ln: str) -> str:
+                        if blk_kind == "todo":
+                            return re.sub(r"^\s*[-*]\s+\[[ xX]\]\s*", "", ln)
+                        if blk_kind == "status":
+                            return re.sub(r"^\s*[-*]\s+\[status:[a-z_]+\]\s*", "", ln)
+                        if blk_kind == "bullet":
+                            return re.sub(r"^\s*[-*•]\s+", "", ln)
+                        if blk_kind == "callout":
+                            return re.sub(r"^>\s*\[!(?:NOTE|CALLOUT|TIP|IMPORTANT)\]\s*", "", ln, flags=re.IGNORECASE)
+                        if blk_kind == "quote":
+                            return re.sub(r"^>\s+", "", ln)
+                        return ln
+
+                    def _insert_inline_str(ln: str):
+                        clean_ln = _strip_same_block_prefix(ln)
+                        base_cf = _inline_fmt_for_current_block()
+                        has_markup = bool(
+                            from_flownotes
+                            or self._INLINE_WYSIWYG_RE.search(clean_ln)
+                            or self._INLINE_IMAGE_MD_RE.search(clean_ln)
+                        )
+                        if has_markup:
+                            self._insert_inline_formatted_text(cur, clean_ln, base_fmt=base_cf)
+                        else:
+                            cur.insertText(clean_ln, base_cf)
+
+                    if len(lines) == 1:
+                        _insert_inline_str(lines[0])
+                    elif not first_has_blk:
+                        _insert_inline_str(lines[0])
+                        self._insert_markdown_lines_at_cursor(
+                            cur,
+                            lines[1:],
+                            reuse_first_block=False,
+                            reading_defaults=self._reading_mode,
+                        )
+                    else:
+                        self._insert_markdown_lines_at_cursor(
+                            cur,
+                            lines,
+                            reuse_first_block=False,
+                            reading_defaults=self._reading_mode,
+                        )
+            cur.endEditBlock()
+            self.setTextCursor(cur)
+            self.viewport().update()
+            self._on_internal_text_changed()
+            return
 
         super().insertFromMimeData(source)
 
-    def _save_and_insert_image(self, qimg: QImage):
+    def _save_and_insert_image(self, qimg: QImage, alt: str = "Screenshot"):
         ensure_note_media_dir()
         ts = f"{time.strftime('%Y%m%d_%H%M%S')}_{int((time.time() % 1) * 1000):03d}"
-        filename = f"img_{ts}.png"
+        filename = f"img_{ts}_{uuid.uuid4().hex[:6]}.png"
         abs_path = os.path.join(NOTE_MEDIA_DIR, filename)
         qimg.save(abs_path, "PNG")
 
-        rel_md = f"![Screenshot](note_media/{filename})"
+        rel_path = f"note_media/{filename}"
         cursor = self.textCursor()
+        blk_kind = str(cursor.block().blockFormat().property(PROP_BLOCK_KIND) or "")
+        compact_max = 340 if blk_kind in ("todo", "status", "bullet", "quote", "callout") else MAX_INLINE_IMAGE_WIDTH
+
         cursor.beginEditBlock()
-        if cursor.positionInBlock() > 0:
-            cursor.insertText("\n")
-        cursor.insertText(rel_md + "\n")
-        self._insert_scaled_qimage_at_cursor(cursor, qimg, abs_path)
-        cursor.insertText("\n")
+        if cursor.hasSelection():
+            cursor.removeSelectedText()
+        pos_in_blk = cursor.positionInBlock()
+        blk_txt = cursor.block().text()
+        if pos_in_blk > 0 and pos_in_blk - 1 < len(blk_txt) and blk_txt[pos_in_blk - 1] not in (" ", "\n", "\t"):
+            cursor.insertText(" ")
+        self._insert_scaled_qimage_at_cursor(
+            cursor,
+            qimg,
+            abs_path,
+            rel_path=rel_path,
+            alt=alt,
+            max_width=compact_max,
+        )
         cursor.endEditBlock()
         self.setTextCursor(cursor)
+        self.viewport().update()
+        self._on_internal_text_changed()
 
     def _open_file_picker_and_embed(self, target_block=None):
         file_path, _ = QFileDialog.getOpenFileName(
@@ -6135,10 +7088,12 @@ class ScientificNoteEditor(QTextEdit):
             self._sync_spans = []
             self._sync_dirty = False
             self.setExtraSelections([])
+            self.audioSyncDataChanged.emit()
             return
         self._audio_sync_active = True
         self._sync_segments = list(segments)
         self._rebuild_sync_spans()
+        self.audioSyncDataChanged.emit()
 
     def _rebuild_sync_spans(self):
         if not self._audio_sync_active or not self._sync_segments:
@@ -6149,6 +7104,74 @@ class ScientificNoteEditor(QTextEdit):
         doc_tokens = build_doc_tokens_from_qtextdocument(self.document())
         self._sync_spans = AudioTextAligner.align(self._sync_segments, doc_tokens)
         self._sync_dirty = False
+
+    def get_block_timestamp_entries(self) -> List[Dict[str, Any]]:
+        """Restituisce i timestamp [HH:MM:SS]/[MM:SS] o da audio-sync associati a ogni blocco del documento."""
+        if self._audio_sync_active and self._sync_dirty and self._sync_segments:
+            self._rebuild_sync_spans()
+
+        span_starts = [sp.start_ms for sp in self._sync_spans] if self._sync_spans else []
+        span_chars = [sp.char_start for sp in self._sync_spans] if self._sync_spans else []
+        ts_re = re.compile(r"\[(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\]")
+
+        def _fmt_ms(ms: int) -> str:
+            tot = max(0, int(ms) // 1000)
+            hh = tot // 3600
+            mm = (tot % 3600) // 60
+            ss = tot % 60
+            if hh > 0:
+                return f"{hh}:{mm:02d}:{ss:02d}"
+            return f"{mm:02d}:{ss:02d}"
+
+        entries: List[Dict[str, Any]] = []
+        block = self.document().begin()
+        while block.isValid():
+            kind = str(block.blockFormat().property(PROP_BLOCK_KIND) or "")
+            if kind == "ai_note":
+                block = block.next()
+                continue
+            txt = block.text() or ""
+            m_ts = ts_re.search(txt)
+            if m_ts:
+                hh = int(m_ts.group(1) or 0)
+                mm = int(m_ts.group(2) or 0)
+                ss = int(m_ts.group(3) or 0)
+                ms_val = ((hh * 3600) + (mm * 60) + ss) * 1000
+                entries.append(
+                    {
+                        "block_number": block.blockNumber(),
+                        "start_ms": ms_val,
+                        "end_ms": ms_val + 1000,
+                        "label": _fmt_ms(ms_val),
+                        "explicit": True,
+                    }
+                )
+            elif self._audio_sync_active and span_chars and txt.strip():
+                b_start = block.position()
+                b_end = b_start + max(0, block.length() - 1)
+                idx = bisect.bisect_left(span_chars, b_start)
+                if idx < len(self._sync_spans):
+                    sp_first = self._sync_spans[idx]
+                    if sp_first.char_start <= b_end:
+                        last_idx = idx
+                        while (
+                            last_idx + 1 < len(self._sync_spans)
+                            and self._sync_spans[last_idx + 1].char_start <= b_end
+                        ):
+                            last_idx += 1
+                        sp_last = self._sync_spans[last_idx]
+                        entries.append(
+                            {
+                                "block_number": block.blockNumber(),
+                                "start_ms": int(sp_first.start_ms),
+                                "end_ms": int(max(sp_first.start_ms, sp_last.end_ms)),
+                                "label": _fmt_ms(sp_first.start_ms),
+                                "explicit": False,
+                            }
+                        )
+            block = block.next()
+        _ = span_starts
+        return entries
 
     def clear_audio_highlight(self):
         self._active_highlight_span = None
@@ -6224,6 +7247,49 @@ class ScientificNoteEditor(QTextEdit):
 
     def contextMenuEvent(self, event):
         menu = self.createStandardContextMenu()
+        if not self._is_studio_view:
+            img_hit = self._find_inline_image_at_point(event.pos())
+            if img_hit is not None:
+                frag_pos, rel_p, alt_t = img_hit
+                first_act = menu.actions()[0] if menu.actions() else None
+                insp_act = QAction("🔍 Ispeziona immagine", menu)
+                insp_act.triggered.connect(
+                    lambda _chk=False, p=frag_pos, rp=rel_p, al=alt_t: self._open_image_inspector(p, rp, al)
+                )
+                del_act = QAction("✕ Rimuovi immagine dalla nota", menu)
+                del_act.triggered.connect(
+                    lambda _chk=False, p=frag_pos: self._delete_inline_image_at_pos(p)
+                )
+                if first_act is not None:
+                    menu.insertAction(first_act, insp_act)
+                    menu.insertAction(first_act, del_act)
+                    menu.insertSeparator(first_act)
+                else:
+                    menu.addAction(insp_act)
+                    menu.addAction(del_act)
+
+            click_cur = self.cursorForPosition(event.pos())
+            click_blk = click_cur.block()
+            if click_blk.isValid() and click_blk.blockFormat().property(PROP_BLOCK_KIND) == "status":
+                cur_st = str(click_blk.blockFormat().property(PROP_STATUS_VALUE) or "todo").strip().lower()
+                st_menu = QMenu("Cambia stato", menu)
+                for st_key, st_lbl, st_hex in STATUS_BLOCK_STATES:
+                    act = st_menu.addAction(_make_swatch_icon(st_hex, 12, self._dark_mode), st_lbl)
+                    act.setCheckable(True)
+                    act.setChecked(st_key == cur_st)
+                    blk_num = click_blk.blockNumber()
+                    act.triggered.connect(
+                        lambda _chk=False, bn=blk_num, sk=st_key: self._set_status_block_value(
+                            self.document().findBlockByNumber(bn), sk
+                        )
+                    )
+                first_act = menu.actions()[0] if menu.actions() else None
+                if first_act is not None:
+                    menu.insertMenu(first_act, st_menu)
+                    menu.insertSeparator(first_act)
+                else:
+                    menu.addMenu(st_menu)
+
         cur_sel = self.textCursor()
         if cur_sel.hasSelection() and cur_sel.selectedText().strip():
             sel_md = self._selection_to_markdown(cur_sel) if hasattr(self, "_selection_to_markdown") else cur_sel.selectedText().replace("\u2029", "\n")
@@ -6274,6 +7340,30 @@ class ScientificNoteEditor(QTextEdit):
             fit += 1
         return None
 
+    def _find_inline_image_at_point(self, pt: QPoint) -> Optional[Tuple[int, str, str]]:
+        """Restituisce (frag_position, rel_path, alt) se pt cade sopra un'immagine inline della nota."""
+        pt_f = QPointF(pt)
+        cur = self.cursorForPosition(pt)
+        block = cur.block()
+        if not block.isValid():
+            return None
+        fit = block.begin()
+        while not fit.atEnd():
+            frag = fit.fragment()
+            if frag.isValid():
+                cf = frag.charFormat()
+                if cf.hasProperty(PROP_IMAGE_REL_PATH):
+                    img_fmt = cf.toImageFormat()
+                    i_rect = self._matrix_rect_in_viewport(
+                        frag.position(), img_fmt.width(), img_fmt.height()
+                    )
+                    if i_rect.adjusted(-4, -10, 4, 4).contains(pt_f):
+                        rel_p = str(cf.property(PROP_IMAGE_REL_PATH) or "")
+                        alt_t = str(cf.property(PROP_IMAGE_ALT) or "Screenshot")
+                        return frag.position(), rel_p, alt_t
+            fit += 1
+        return None
+
     def mouseMoveEvent(self, event: QMouseEvent):
         if not self._is_studio_view:
             pt_f = QPointF(event.pos())
@@ -6285,11 +7375,18 @@ class ScientificNoteEditor(QTextEdit):
 
             mat_hit = self._find_matrix_at_point(event.pos())
             new_mat_pos = mat_hit[0] if mat_hit is not None else None
+            img_hit = self._find_inline_image_at_point(event.pos()) if mat_hit is None else None
+            new_img_pos = img_hit[0] if img_hit is not None else None
 
-            if new_act_idx != self._hovered_action_idx or new_mat_pos != self._hovered_matrix_pos:
+            if (
+                new_act_idx != self._hovered_action_idx
+                or new_mat_pos != self._hovered_matrix_pos
+                or new_img_pos != self._hovered_image_pos
+            ):
                 self._hovered_action_idx = new_act_idx
                 self._hovered_matrix_pos = new_mat_pos
-                if new_act_idx >= 0 or new_mat_pos is not None:
+                self._hovered_image_pos = new_img_pos
+                if new_act_idx >= 0 or new_mat_pos is not None or new_img_pos is not None:
                     self.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
                 else:
                     self.viewport().setCursor(Qt.CursorShape.IBeamCursor)
@@ -6332,6 +7429,21 @@ class ScientificNoteEditor(QTextEdit):
                         blk = self.document().findBlockByNumber(int(target))
                         if blk.isValid():
                             self._toggle_todo_block(blk)
+                    elif action_kind == "cycle_status":
+                        blk = self.document().findBlockByNumber(int(target))
+                        if blk.isValid():
+                            self._cycle_status_block(blk)
+                    elif action_kind == "inspect_image":
+                        c = QTextCursor(self.document())
+                        c.setPosition(target)
+                        c.setPosition(target + 1, QTextCursor.MoveMode.KeepAnchor)
+                        cf = c.charFormat()
+                        rel_p = str(cf.property(PROP_IMAGE_REL_PATH) or "")
+                        alt_t = str(cf.property(PROP_IMAGE_ALT) or "Screenshot")
+                        if rel_p:
+                            self._open_image_inspector(target, rel_p, alt_t)
+                    elif action_kind == "delete_image":
+                        self._delete_inline_image_at_pos(target)
                     elif action_kind == "delete_frame":
                         self._delete_frame_undoable(target)
                     elif action_kind == "run_code":
@@ -6353,6 +7465,12 @@ class ScientificNoteEditor(QTextEdit):
             if mat_hit is not None:
                 frag_pos, tex = mat_hit
                 self._open_inline_matrix_editor(frag_pos, tex)
+                return
+
+            img_hit = self._find_inline_image_at_point(event.pos())
+            if img_hit is not None:
+                frag_pos, rel_p, alt_t = img_hit
+                self._open_image_inspector(frag_pos, rel_p, alt_t)
                 return
 
             cur = self.cursorForPosition(event.pos())
@@ -6482,19 +7600,41 @@ class ScientificNoteEditor(QTextEdit):
                 c.movePosition(QTextCursor.MoveOperation.Right, QTextCursor.MoveMode.KeepAnchor, 2)
                 c.removeSelectedText()
 
-            c.movePosition(QTextCursor.MoveOperation.StartOfBlock)
-            c.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
             txt_fmt = QTextCharFormat()
             if checked:
                 txt_fmt.setFontStrikeOut(True)
                 txt_fmt.setForeground(QColor("#64748B" if self._dark_mode else "#9CA3AF"))
-                c.setBlockCharFormat(txt_fmt)
-                c.mergeCharFormat(txt_fmt)
             else:
                 txt_fmt.setFontStrikeOut(False)
                 txt_fmt.clearForeground()
-                c.setBlockCharFormat(txt_fmt)
-                c.setCharFormat(txt_fmt)
+            c.setBlockCharFormat(txt_fmt)
+
+            # Aggiorna solo i frammenti di testo preservando QTextImageFormat (immagini/LaTeX)
+            frag_ranges = []
+            fit = block.begin()
+            while not fit.atEnd():
+                frag = fit.fragment()
+                fit += 1
+                if not frag.isValid():
+                    continue
+                fcf = frag.charFormat()
+                if fcf.isImageFormat() or fcf.hasProperty(PROP_IMAGE_REL_PATH) or fcf.hasProperty(PROP_LATEX_SOURCE):
+                    continue
+                frag_ranges.append((frag.position(), frag.position() + frag.length(), QTextCharFormat(fcf)))
+
+            for f_start, f_end, fcf in frag_ranges:
+                fc = QTextCursor(self.document())
+                fc.setPosition(f_start)
+                fc.setPosition(f_end, QTextCursor.MoveMode.KeepAnchor)
+                if checked:
+                    fcf.setFontStrikeOut(True)
+                    fcf.setForeground(QColor("#64748B" if self._dark_mode else "#9CA3AF"))
+                else:
+                    if not bool(fcf.property(PROP_INLINE_STRIKE)):
+                        fcf.setFontStrikeOut(False)
+                    if not str(fcf.property(PROP_INLINE_COLOR) or "").strip():
+                        fcf.clearForeground()
+                fc.setCharFormat(fcf)
             c.endEditBlock()
         finally:
             self._internal_update = False
@@ -6646,7 +7786,7 @@ class ScientificNoteEditor(QTextEdit):
 
         block_commands = {
             "/formula", "/matrice", "/matrix", "/tabella", "/quote", "/callout",
-            "/todo", "/elenco", "/h1", "/h2", "/h3", "/code", "/bibtex", "/file",
+            "/todo", "/stato", "/status", "/elenco", "/h1", "/h2", "/h3", "/code", "/bibtex", "/file",
         }
         if cmd in block_commands and cursor.block().text().strip() != "":
             cursor.insertBlock()
@@ -6665,6 +7805,9 @@ class ScientificNoteEditor(QTextEdit):
             self.setTextCursor(cursor)
         elif cmd == "/todo":
             self._apply_todo_block_at_cursor(cursor, "", checked=False)
+            self.setTextCursor(cursor)
+        elif cmd in ("/stato", "/status"):
+            self._apply_status_block_at_cursor(cursor, "", status="todo", indent_level=0)
             self.setTextCursor(cursor)
         elif cmd == "/elenco":
             self._apply_bullet_block_at_cursor(cursor, "", indent_level=0)
@@ -6776,8 +7919,12 @@ class ScientificNoteEditor(QTextEdit):
                 self._run_code_frame(chk_frame)
                 return
             cur_blk = self.textCursor().block()
-            if cur_blk.isValid() and cur_blk.blockFormat().property(PROP_BLOCK_KIND) == "todo":
+            cur_bk = cur_blk.blockFormat().property(PROP_BLOCK_KIND) if cur_blk.isValid() else None
+            if cur_bk == "todo":
                 self._toggle_todo_block(cur_blk)
+                return
+            if cur_bk == "status":
+                self._cycle_status_block(cur_blk)
                 return
 
         if (
@@ -6786,8 +7933,12 @@ class ScientificNoteEditor(QTextEdit):
             and (mods & Qt.KeyboardModifier.ShiftModifier)
         ):
             cur_blk = self.textCursor().block()
-            if cur_blk.isValid() and cur_blk.blockFormat().property(PROP_BLOCK_KIND) == "todo":
+            cur_bk = cur_blk.blockFormat().property(PROP_BLOCK_KIND) if cur_blk.isValid() else None
+            if cur_bk == "todo":
                 self._toggle_todo_block(cur_blk)
+                return
+            if cur_bk == "status":
+                self._cycle_status_block(cur_blk)
                 return
 
         # 0b. Accetta suggerimento Ghost-Text di Auto-Calcolo (=) con Tab
@@ -6929,13 +8080,15 @@ class ScientificNoteEditor(QTextEdit):
                     self.setTextCursor(exit_cur)
                 return
 
-        # 3b. Indentazione Tab / Shift+Tab nei blocchi To-Do ed Elenco Puntato
+        # 3b. Indentazione Tab / Shift+Tab nei blocchi To-Do, Stato ed Elenco Puntato
         block = cursor.block()
         b_kind = block.blockFormat().property(PROP_BLOCK_KIND)
-        if b_kind in ("todo", "bullet") and key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab) and not self.slash_popup.isVisible():
+        if b_kind in ("todo", "status", "bullet") and key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab) and not self.slash_popup.isVisible():
             is_back = (key == Qt.Key.Key_Backtab) or bool(mods & Qt.KeyboardModifier.ShiftModifier)
             if b_kind == "todo":
                 self._set_todo_indent(block, -1 if is_back else 1)
+            elif b_kind == "status":
+                self._set_status_indent(block, -1 if is_back else 1)
             else:
                 self._set_bullet_indent(block, -1 if is_back else 1)
             return
@@ -6956,6 +8109,21 @@ class ScientificNoteEditor(QTextEdit):
                 self.viewport().update()
                 self._on_internal_text_changed()
                 return
+            if b_kind == "status" and cursor.atBlockStart():
+                cur_lvl = int(block.blockFormat().property(PROP_STATUS_INDENT) or 0)
+                if cur_lvl > 0:
+                    self._set_status_indent(block, -1)
+                    return
+                if block.text().strip() == "":
+                    cursor.beginEditBlock()
+                    cursor.setBlockFormat(QTextBlockFormat())
+                    cursor.setCharFormat(QTextCharFormat())
+                    block.setUserData(None)
+                    cursor.endEditBlock()
+                    self.setTextCursor(cursor)
+                    self.viewport().update()
+                    self._on_internal_text_changed()
+                    return
             if b_kind == "todo" and cursor.atBlockStart():
                 cur_lvl = int(block.blockFormat().property(PROP_TODO_INDENT) or 0)
                 if cur_lvl > 0:
@@ -7008,6 +8176,33 @@ class ScientificNoteEditor(QTextEdit):
                     cursor.beginEditBlock()
                     cursor.insertBlock()
                     self._apply_bullet_block_at_cursor(cursor, "", indent_level=cur_lvl)
+                    cursor.endEditBlock()
+                    self.setTextCursor(cursor)
+                    self.setCurrentCharFormat(clean_fmt)
+                    self.viewport().update()
+                    return
+            if b_kind == "status":
+                b_txt = block.text().strip()
+                clean_fmt = QTextCharFormat()
+                clean_fmt.setFontStrikeOut(False)
+                clean_fmt.clearForeground()
+                if b_txt == "":
+                    cursor.beginEditBlock()
+                    cursor.setBlockFormat(QTextBlockFormat())
+                    cursor.setBlockCharFormat(clean_fmt)
+                    cursor.setCharFormat(clean_fmt)
+                    block.setUserData(None)
+                    cursor.endEditBlock()
+                    self.setTextCursor(cursor)
+                    self.setCurrentCharFormat(clean_fmt)
+                    self.viewport().update()
+                    self._on_internal_text_changed()
+                    return
+                else:
+                    cur_lvl = int(block.blockFormat().property(PROP_STATUS_INDENT) or 0)
+                    cursor.beginEditBlock()
+                    cursor.insertBlock()
+                    self._apply_status_block_at_cursor(cursor, "", status="todo", indent_level=cur_lvl)
                     cursor.endEditBlock()
                     self.setTextCursor(cursor)
                     self.setCurrentCharFormat(clean_fmt)
@@ -7424,3 +8619,90 @@ class ScientificNoteEditor(QTextEdit):
         self.setTextCursor(exit_cur)
         self._save_and_insert_image(qimg)
         self._show_discrete_toast("Grafico inserito nella nota")
+
+    # -----------------------------------------------------------------
+    # TRASCRIZIONE LIVE EDITABILE SUL MOMENTO (BLOCCO 3)
+    # -----------------------------------------------------------------
+    def append_live_transcript_segment(self, start_ms: int, text: str) -> int:
+        """
+        Accoda in fondo al documento un segmento live '[MM:SS] testo' senza
+        spostare il cursore/selezione dell'utente che sta modificando altrove.
+        """
+        clean_t = (text or "").strip()
+        if not clean_t:
+            return -1
+
+        total_sec = max(0, int(start_ms) // 1000)
+        hh = total_sec // 3600
+        mm = (total_sec % 3600) // 60
+        ss = total_sec % 60
+        ts_lbl = f"{hh}:{mm:02d}:{ss:02d}" if hh > 0 else f"{mm:02d}:{ss:02d}"
+        line_str = f"[{ts_lbl}] {clean_t}"
+
+        doc = self.document()
+        user_cur = self.textCursor()
+        had_user_cur = user_cur is not None and not user_cur.isNull()
+        orig_anchor = user_cur.anchor() if had_user_cur else 0
+        orig_pos = user_cur.position() if had_user_cur else 0
+        was_at_end = had_user_cur and (orig_pos >= max(0, doc.characterCount() - 1)) and (orig_anchor == orig_pos)
+
+        vbar = self.verticalScrollBar()
+        orig_scroll = vbar.value() if vbar is not None else 0
+        was_near_bottom = True if vbar is None else (vbar.maximum() <= 0 or vbar.value() >= vbar.maximum() - 36)
+
+        append_cur = QTextCursor(doc)
+        append_cur.movePosition(QTextCursor.MoveOperation.End)
+        last_blk = append_cur.block()
+
+        clean_cf = QTextCharFormat()
+        clean_cf.setFontStrikeOut(False)
+        clean_cf.clearForeground()
+
+        self._internal_update = True
+        try:
+            append_cur.beginEditBlock()
+            if last_blk.isValid() and last_blk.text().strip() != "":
+                append_cur.insertBlock()
+            append_cur.setBlockFormat(QTextBlockFormat())
+            append_cur.setBlockCharFormat(clean_cf)
+            append_cur.setCharFormat(clean_cf)
+            append_cur.block().setUserData(None)
+            append_cur.insertText(line_str, clean_cf)
+            inserted_blk_num = append_cur.blockNumber()
+            append_cur.endEditBlock()
+        finally:
+            self._internal_update = False
+
+        if had_user_cur and not was_at_end:
+            max_p = max(0, doc.characterCount() - 1)
+            restore_cur = QTextCursor(doc)
+            restore_cur.setPosition(min(orig_anchor, max_p))
+            restore_cur.setPosition(
+                min(orig_pos, max_p),
+                QTextCursor.MoveMode.KeepAnchor if orig_pos != orig_anchor else QTextCursor.MoveMode.MoveAnchor,
+            )
+            self.setTextCursor(restore_cur)
+
+        if vbar is not None:
+            if was_near_bottom:
+                vbar.setValue(vbar.maximum())
+            else:
+                vbar.setValue(orig_scroll)
+
+        self.viewport().update()
+        self._on_internal_text_changed()
+        return inserted_blk_num
+
+    def insert_live_timestamp_marker(self, pos_ms: int):
+        """Inserisce [MM:SS] al cursore corrente durante una registrazione live."""
+        total_sec = max(0, int(pos_ms) // 1000)
+        hh = total_sec // 3600
+        mm = (total_sec % 3600) // 60
+        ss = total_sec % 60
+        ts_lbl = f"{hh}:{mm:02d}:{ss:02d}" if hh > 0 else f"{mm:02d}:{ss:02d}"
+        cur = self.textCursor()
+        clean_cf = QTextCharFormat()
+        clean_cf.clearForeground()
+        cur.insertText(f"[{ts_lbl}] ", clean_cf)
+        self.setTextCursor(cur)
+        self.setFocus()

@@ -66,7 +66,7 @@ from PyQt6.QtWidgets import (
 
 from database import db
 from core.exporter import export_to_md, export_to_docx, export_to_pdf, export_to_tex
-from core.audio_sync import archive_audio_for_note, save_note_audio_sync, load_note_audio_sync
+from core.audio_sync import archive_audio_for_note, save_note_audio_sync, load_note_audio_sync, resolve_audio_path
 from ui.scientific_editor import DictationGhostLineEdit, ScientificNoteEditor, strip_markdown_syntax
 from ui.rsvp_reader import RsvpReaderModal, tokenize_rsvp_markdown
 from ui.audio_sync_bar import AudioSyncBar
@@ -296,6 +296,10 @@ class FlowLocalHub(QMainWindow):
         self._transcribe_thread = None
         self._import_thread = None
         self._autolink_thread = None
+        self._live_rec_session = None
+        self._live_rec_pane = None
+        self._live_rec_tab_id = None
+        self._live_rec_note_id = None
         self._note_cards: Dict[int, QFrame] = {}
         self._ft_editing_event_id: Optional[int] = None
 
@@ -423,6 +427,11 @@ class FlowLocalHub(QMainWindow):
         self.live_volume = float(rms_normalized)
 
     def closeEvent(self, event):
+        if getattr(self, "_live_rec_session", None) is not None and self._live_rec_session.is_running():
+            try:
+                self._stop_live_recording()
+            except Exception:
+                pass
         self._save_nk_snapshot_if_dirty("Chiusura finestra")
         if hasattr(self, "save_workspace_session_state"):
             try:
@@ -2627,6 +2636,7 @@ class FlowLocalHub(QMainWindow):
         r.bulletListRequested.connect(lambda: self.nk_editor_body.toggle_bullet_list())
         r.numberedListRequested.connect(lambda: self.nk_editor_body.toggle_numbered_list())
         r.todoListRequested.connect(lambda: self.nk_editor_body.toggle_todo_list())
+        r.statusBlockRequested.connect(lambda: self.nk_editor_body.toggle_status_block())
         r.indentDeltaRequested.connect(lambda d: self.nk_editor_body.indent_current_block(d))
         r.quoteRequested.connect(lambda: self.nk_editor_body.toggle_quote_block())
         r.calloutRequested.connect(lambda: self.nk_editor_body.toggle_callout_block())
@@ -2664,6 +2674,7 @@ class FlowLocalHub(QMainWindow):
         r.rsvpRequested.connect(self._on_nk_rsvp_btn_clicked)
         r.flashcardsRequested.connect(self._on_nk_extract_flashcards_clicked)
         r.timestampMarkerRequested.connect(self._on_nk_insert_timestamp_marker)
+        r.liveRecordRequested.connect(self._on_live_record_clicked)
         r.splitViewRequested.connect(self._on_nk_toggle_split_view)
         r.sendToSplitRequested.connect(self._on_nk_send_selection_to_other_pane)
         r.focusModeRequested.connect(self._toggle_nk_focus_mode)
@@ -5746,6 +5757,9 @@ class FlowLocalHub(QMainWindow):
 
     def _on_nk_insert_timestamp_marker(self):
         pane = self._active_nk_pane()
+        if getattr(self, "_live_rec_session", None) is not None and self._live_rec_session.is_running():
+            pane.editor_body.insert_live_timestamp_marker(self._live_rec_session.elapsed_ms())
+            return
         pos_ms = 0
         if hasattr(pane.audio_bar, "player"):
             try:
@@ -6657,6 +6671,205 @@ class FlowLocalHub(QMainWindow):
         self._transcribe_thread.error.connect(self._on_sbobina_error)
         self._transcribe_thread.cancelled.connect(self._on_sbobina_cancelled)
         self._transcribe_thread.start()
+
+    # -----------------------------------------------------------------
+    # REGISTRAZIONE LIVE AUDIO DI SISTEMA (WASAPI) + TRASCRIZIONE EDITABILE
+    # -----------------------------------------------------------------
+    def _on_live_record_clicked(self):
+        if getattr(self, "_live_rec_session", None) is not None and self._live_rec_session.is_running():
+            self._stop_live_recording()
+            return
+
+        from datetime import datetime
+        from core.live_recorder import LiveTranscriptionSession, SOURCE_SYSTEM
+        from ui.flownotes_workspace import TabContext
+
+        pane = self._active_nk_pane()
+        tab = pane.active_tab()
+        can_reuse = bool(
+            tab is not None
+            and tab.workspace_type == "local"
+            and tab.note_id is None
+            and pane.editor_body.get_markdown_text().strip() == ""
+        )
+        if not can_reuse:
+            subj = (pane.editor_subject.text().strip() if hasattr(pane, "editor_subject") else "") or "Generale"
+            prof = (pane.editor_profile.currentText().strip() if hasattr(pane, "editor_profile") else "") or "Alessandro"
+            live_title = f"Sbobina Live — {datetime.now().strftime('%d/%m %H:%M')}"
+            new_tab = TabContext(
+                workspace_type="local",
+                title=live_title,
+                note_type="sbobina",
+                subject=subj,
+                topic=subj,
+                profile=prof,
+                is_new_empty=False,
+            )
+            pane.open_tab(new_tab)
+            tab = new_tab
+        else:
+            if not pane.editor_title.text().strip():
+                pane.editor_title.setText(f"Sbobina Live — {datetime.now().strftime('%d/%m %H:%M')}")
+            idx_t = pane.editor_type.findText("sbobina", Qt.MatchFlag.MatchFixedString)
+            if idx_t >= 0:
+                pane.editor_type.setCurrentIndex(idx_t)
+
+        if pane.editor_body.is_studio_view:
+            pane.editor_body.set_studio_view(False)
+
+        if tab.note_id is None:
+            title_val = pane.editor_title.text().strip() or tab.title or "Sbobina Live"
+            prof_val = pane.editor_profile.currentText().strip() or tab.profile or "Alessandro"
+            subj_val = pane.editor_subject.text().strip() or tab.subject or "Generale"
+            top_val = pane.editor_topic.text().strip() or tab.topic or subj_val
+            new_id = db.add_study_note(
+                title=title_val,
+                content_markdown=pane.editor_body.get_markdown_text(),
+                profile=prof_val,
+                subject=subj_val,
+                topic=top_val,
+                note_type="sbobina",
+            )
+            tab.note_id = new_id
+            tab.title = title_val
+            tab.is_dirty = False
+            self._nk_selected_note_id = new_id
+            if hasattr(self, "nk_tree"):
+                self._refresh_notekeeper()
+
+        pane.audio_bar.unload()
+        if not getattr(pane, "_live_bar_wired", False):
+            pane._live_bar_wired = True
+            pane.live_record_bar.pauseToggled.connect(self._on_live_record_pause_toggled)
+            pane.live_record_bar.stopRequested.connect(self._stop_live_recording)
+            pane.live_record_bar.markerRequested.connect(self._on_live_record_marker_clicked)
+            pane.live_record_bar.sourceChanged.connect(self._on_live_record_source_changed)
+
+        self._live_rec_pane = pane
+        self._live_rec_tab_id = tab.tab_id
+        self._live_rec_note_id = tab.note_id
+
+        pane.live_record_bar.start_visual_session(SOURCE_SYSTEM)
+        if hasattr(self, "nk_ribbon"):
+            self.nk_ribbon.set_live_recording_active(True)
+
+        sess = LiveTranscriptionSession(engine=self.engine, source_mode=SOURCE_SYSTEM, parent=self)
+        target_tab_id = tab.tab_id
+        sess.levelUpdated.connect(pane.live_record_bar.update_telemetry, Qt.ConnectionType.QueuedConnection)
+        sess.statusChanged.connect(pane.live_record_bar.set_status_text, Qt.ConnectionType.QueuedConnection)
+        sess.segmentReady.connect(
+            lambda s_ms, _e_ms, txt, _w, p=pane, tid=target_tab_id: p.append_live_segment_to_tab(tid, s_ms, txt),
+            Qt.ConnectionType.QueuedConnection,
+        )
+        sess.recordingStopped.connect(self._on_live_recording_stopped, Qt.ConnectionType.QueuedConnection)
+        sess.errorOccurred.connect(self._on_live_recording_error, Qt.ConnectionType.QueuedConnection)
+        self._live_rec_session = sess
+        sess.start()
+
+    def _on_live_record_pause_toggled(self, paused: bool):
+        if getattr(self, "_live_rec_session", None) is not None:
+            self._live_rec_session.set_paused(bool(paused))
+
+    def _on_live_record_source_changed(self, source_mode: str):
+        if getattr(self, "_live_rec_session", None) is not None:
+            self._live_rec_session.switch_source(source_mode)
+
+    def _on_live_record_marker_clicked(self):
+        pane = self._live_rec_pane or self._active_nk_pane()
+        if getattr(self, "_live_rec_session", None) is not None and pane is not None:
+            pane.editor_body.insert_live_timestamp_marker(self._live_rec_session.elapsed_ms())
+
+    def _stop_live_recording(self):
+        sess = getattr(self, "_live_rec_session", None)
+        pane = getattr(self, "_live_rec_pane", None)
+        if pane is not None:
+            pane.live_record_bar.btn_stop.setEnabled(False)
+            pane.live_record_bar.set_status_text("Salvataggio audio...")
+        if sess is not None:
+            sess.stop()
+
+    def _on_live_recording_stopped(self, wav_path: str, segments: list, duration_ms: int):
+        _ = duration_ms
+        pane = getattr(self, "_live_rec_pane", None)
+        tab_id = getattr(self, "_live_rec_tab_id", None)
+        note_id = getattr(self, "_live_rec_note_id", None)
+        self._live_rec_session = None
+        self._live_rec_pane = None
+        self._live_rec_tab_id = None
+        self._live_rec_note_id = None
+
+        if pane is not None:
+            pane.live_record_bar.stop_visual_session()
+        if hasattr(self, "nk_ribbon"):
+            self.nk_ribbon.set_live_recording_active(False)
+
+        # Persiste il testo corrente (incluse tutte le modifiche manuali fatte in diretta)
+        target_tab = None
+        if pane is not None and tab_id:
+            target_tab = next((t for t in pane.tabs if t.tab_id == tab_id), None)
+        if pane is not None and target_tab is not None:
+            if pane.active_tab() is target_tab:
+                md_final = pane.editor_body.get_markdown_text()
+                title_final = pane.editor_title.text().strip() or target_tab.title or "Sbobina Live"
+                prof_final = pane.editor_profile.currentText().strip() or target_tab.profile or "Alessandro"
+                subj_final = pane.editor_subject.text().strip() or target_tab.subject or "Generale"
+                top_final = pane.editor_topic.text().strip() or target_tab.topic or subj_final
+            else:
+                md_final = target_tab.content_markdown or ""
+                title_final = target_tab.title or "Sbobina Live"
+                prof_final = target_tab.profile or "Alessandro"
+                subj_final = target_tab.subject or "Generale"
+                top_final = target_tab.topic or subj_final
+            if note_id is not None:
+                try:
+                    db.update_study_note(
+                        note_id,
+                        title_final,
+                        md_final,
+                        prof_final,
+                        subj_final,
+                        top_final,
+                        "sbobina",
+                    )
+                    target_tab.is_dirty = False
+                    if pane.active_tab() is target_tab:
+                        pane.set_autosave_badge(True)
+                except Exception:
+                    pass
+
+        if wav_path and os.path.exists(wav_path) and note_id is not None:
+            try:
+                archived_rel = archive_audio_for_note(note_id, wav_path)
+                if archived_rel:
+                    db.update_study_note_audio_path(note_id, archived_rel)
+                    save_note_audio_sync(note_id, archived_rel, segments or [])
+                    abs_audio = resolve_audio_path(archived_rel)
+                    if pane is not None and target_tab is not None and pane.active_tab() is target_tab:
+                        pane.editor_body.set_audio_sync_data(segments or [])
+                        pane.audio_bar.load_audio(abs_audio)
+                        pane.sbobina_timeline.rebuild_entries()
+                        pane._sync_sbobina_timeline_visibility()
+            except Exception as exc:
+                print(f"[FlowLocal LiveRecord] Avviso salvataggio audio sync: {exc}")
+            finally:
+                try:
+                    if os.path.exists(wav_path):
+                        os.remove(wav_path)
+                except Exception:
+                    pass
+
+        self._refresh_notes()
+        if hasattr(self, "nk_tree"):
+            self._refresh_notekeeper()
+
+    def _on_live_recording_error(self, err_msg: str):
+        pane = getattr(self, "_live_rec_pane", None)
+        if pane is not None:
+            pane.live_record_bar.set_status_text("Avviso audio")
+        if hasattr(self, "nk_ribbon") and getattr(self, "_live_rec_session", None) is None:
+            self.nk_ribbon.set_live_recording_active(False)
+        if err_msg:
+            QMessageBox.warning(self, "Registrazione Live Audio", err_msg)
 
     def _on_sbobina_progress(self, msg: str, percent: int = -1):
         self.sbobina_status_label.setText(msg)

@@ -51,6 +51,8 @@ from core.flow_groups import (
 )
 from database.db_manager import db
 from ui.audio_sync_bar import AudioSyncBar
+from ui.live_record_bar import LiveRecordBar
+from ui.sbobina_timeline import SbobinaTimelineWidget
 from ui.icons import get_icon, resolve_icon_color
 from ui.scientific_editor import DictationGhostLineEdit, ScientificNoteEditor
 
@@ -2238,13 +2240,28 @@ class EditorPane(QWidget):
         divider.setFixedHeight(1)
         self._header_vbox.addWidget(divider)
 
+        self.live_record_bar = LiveRecordBar(self.editor_page)
+        self.live_record_bar.hide()
+        ed_lay.addWidget(self.live_record_bar)
+
+        self._editor_body_row = QWidget(self.editor_page)
+        body_row_lay = QHBoxLayout(self._editor_body_row)
+        body_row_lay.setContentsMargins(0, 0, 0, 0)
+        body_row_lay.setSpacing(0)
+
         self.editor_body = ScientificNoteEditor(dark_mode=is_dark, reading_mode=reading_mode)
         self.editor_body.setObjectName("NKEditorBody")
-        
         self.editor_body.setMinimumHeight(220)
         accent = self._palette.get("accent") or self._palette.get("nav_checked_border") or "#6366F1"
         self.editor_body.set_sync_accent_color(accent)
-        ed_lay.addWidget(self.editor_body, 1)
+
+        self._timeline_user_enabled: bool = True
+        self.sbobina_timeline = SbobinaTimelineWidget(self.editor_body, self._editor_body_row)
+        self.sbobina_timeline.hide()
+
+        body_row_lay.addWidget(self.sbobina_timeline)
+        body_row_lay.addWidget(self.editor_body, 1)
+        ed_lay.addWidget(self._editor_body_row, 1)
 
         self.audio_bar = AudioSyncBar(self)
         self.audio_bar.hide()
@@ -2271,11 +2288,18 @@ class EditorPane(QWidget):
         ed_lay.addWidget(self.backlinks_bar)
 
         self.audio_bar.positionChangedMs.connect(self.editor_body.highlight_audio_position)
+        self.audio_bar.positionChangedMs.connect(self.sbobina_timeline.set_playback_position_ms)
+        self.audio_bar.durationChangedMs.connect(self.sbobina_timeline.set_duration_ms)
+        self.audio_bar.timelineToggled.connect(self._on_sbobina_timeline_toggled)
         self.audio_bar.playbackStateChanged.connect(
             lambda playing: None if playing else self.editor_body.clear_audio_highlight()
         )
         self.editor_body.seekRequested.connect(lambda ms: self.audio_bar.seek_ms(ms, auto_play=True))
         self.editor_body.togglePlayRequested.connect(self.audio_bar.toggle_play_pause)
+        self.sbobina_timeline.seekRequested.connect(self._on_sbobina_timeline_seek)
+        self.editor_body.studioViewChanged.connect(lambda _s: self._sync_sbobina_timeline_visibility())
+        self.editor_body.markdownModified.connect(self._sync_sbobina_timeline_visibility)
+        self.editor_body.audioSyncDataChanged.connect(self._sync_sbobina_timeline_visibility)
 
         self.stack.addWidget(self.editor_page)
 
@@ -2379,7 +2403,76 @@ class EditorPane(QWidget):
         if hasattr(self, "_header_vbox"):
             self._header_vbox.setContentsMargins(pad_x, 12, pad_x, 0)
         if hasattr(self, "editor_body"):
-            self.editor_body.setViewportMargins(pad_x, 4, pad_x, 14)
+            tl_vis = hasattr(self, "sbobina_timeline") and self.sbobina_timeline.isVisible()
+            if tl_vis:
+                ed_left = 12 if self._full_width_mode else max(12, pad_x - 74)
+            else:
+                ed_left = pad_x
+            self.editor_body.setViewportMargins(ed_left, 4, pad_x, 14)
+
+    def _on_sbobina_timeline_toggled(self, enabled: bool):
+        self._timeline_user_enabled = bool(enabled)
+        self._sync_sbobina_timeline_visibility()
+
+    def _sync_sbobina_timeline_visibility(self):
+        if not hasattr(self, "sbobina_timeline"):
+            return
+        self.sbobina_timeline.rebuild_entries()
+        has_data = self.sbobina_timeline.has_timeline_data()
+        audio_active = hasattr(self, "audio_bar") and self.audio_bar.is_active()
+        show_tl = (
+            not self.editor_body.is_studio_view
+            and self._timeline_user_enabled
+            and (audio_active or has_data)
+        )
+        if self.sbobina_timeline.isVisible() != show_tl:
+            self.sbobina_timeline.setVisible(show_tl)
+            self._sync_reading_column_margins()
+
+    def _on_sbobina_timeline_seek(self, ms: int):
+        if hasattr(self, "audio_bar") and self.audio_bar.is_active():
+            self.audio_bar.seek_ms(ms, auto_play=True)
+        elif hasattr(self, "sbobina_timeline"):
+            self.sbobina_timeline.set_playback_position_ms(ms)
+        if hasattr(self, "sbobina_timeline"):
+            entries = self.sbobina_timeline.entries()
+            if entries:
+                best = min(entries, key=lambda e: abs(int(e["start_ms"]) - int(ms)))
+                blk = self.editor_body.document().findBlockByNumber(int(best["block_number"]))
+                if blk.isValid():
+                    cur = self.editor_body.textCursor()
+                    cur.setPosition(blk.position())
+                    self.editor_body.setTextCursor(cur)
+                    self.editor_body.ensureCursorVisible()
+
+    def append_live_segment_to_tab(self, tab_id: str, start_ms: int, text: str) -> bool:
+        """Accoda un segmento live [MM:SS] sulla scheda target (attiva o in background)."""
+        clean_t = (text or "").strip()
+        if not clean_t:
+            return False
+        active = self.active_tab()
+        if active is not None and active.tab_id == tab_id:
+            if self.editor_body.is_studio_view:
+                tot = max(0, int(start_ms) // 1000)
+                hh, mm, ss = tot // 3600, (tot % 3600) // 60, tot % 60
+                ts = f"{hh}:{mm:02d}:{ss:02d}" if hh > 0 else f"{mm:02d}:{ss:02d}"
+                cur_md = active.content_markdown or ""
+                active.content_markdown = f"{cur_md}\n[{ts}] {clean_t}".lstrip("\n")
+                active.is_dirty = True
+                return True
+            self.editor_body.append_live_transcript_segment(start_ms, clean_t)
+            self._sync_sbobina_timeline_visibility()
+            return True
+        for t in self.tabs:
+            if t.tab_id == tab_id:
+                tot = max(0, int(start_ms) // 1000)
+                hh, mm, ss = tot // 3600, (tot % 3600) // 60, tot % 60
+                ts = f"{hh}:{mm:02d}:{ss:02d}" if hh > 0 else f"{mm:02d}:{ss:02d}"
+                cur_md = t.content_markdown or ""
+                t.content_markdown = f"{cur_md}\n[{ts}] {clean_t}".lstrip("\n")
+                t.is_dirty = True
+                return True
+        return False
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -2446,6 +2539,10 @@ class EditorPane(QWidget):
         accent = self._palette.get("accent") or self._palette.get("nav_checked_border") or "#6366F1"
         if hasattr(self.editor_body, "set_sync_accent_color"):
             self.editor_body.set_sync_accent_color(accent)
+        if hasattr(self, "sbobina_timeline"):
+            self.sbobina_timeline.set_theme(is_dark, reading_mode, accent)
+        if hasattr(self, "live_record_bar"):
+            self.live_record_bar.set_theme(is_dark, reading_mode, self._palette)
         if hasattr(self.editor_title, "set_dark_mode"):
             self.editor_title.set_dark_mode(is_dark)
         if hasattr(self, "btn_auto_title"):
@@ -2843,6 +2940,10 @@ class EditorPane(QWidget):
             else:
                 self.editor_body.set_audio_sync_data(None)
                 self.audio_bar.unload()
+
+            if hasattr(self, "sbobina_timeline"):
+                self.sbobina_timeline.rebuild_entries()
+                self._sync_sbobina_timeline_visibility()
 
             if tab.workspace_type == "group":
                 if is_maint:

@@ -1,0 +1,793 @@
+"""
+core/live_recorder.py
+Cattura live dell'audio di sistema Windows (WASAPI Loopback via pycaw/comtypes),
+microfono opzionale o mix Sistema + Microfono, chunking adattivo con scrittura WAV
+continua e trascrizione streaming thread-safe su Faster-Whisper.
+"""
+
+from __future__ import annotations
+
+import collections
+import ctypes
+import math
+import os
+import queue
+import threading
+import time
+import wave
+from ctypes import POINTER, c_ubyte, c_uint32, c_uint64
+from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
+
+import numpy as np
+from PyQt6.QtCore import QObject, pyqtSignal
+from scipy import signal
+
+from core.ai_pipeline import (
+    DEFAULT_WHISPER_INITIAL_PROMPT,
+    WHISPER_SAMPLE_RATE,
+    compute_dynamic_beam_size,
+    is_whisper_hallucination,
+    normalize_audio_robust,
+)
+from core.paths import get_temp_dir
+from core.transcriber import normalize_phonetic_variants
+from database import db
+
+LIVE_SAMPLE_RATE = 16000
+SOURCE_SYSTEM = "system"
+SOURCE_SYSTEM_MIC = "system_mic"
+SOURCE_MIC = "mic"
+
+
+def format_live_timestamp(ms: int) -> str:
+    """Formatta millisecondi in MM:SS oppure H:MM:SS."""
+    total_sec = max(0, int(ms) // 1000)
+    hours = total_sec // 3600
+    minutes = (total_sec % 3600) // 60
+    seconds = total_sec % 60
+    if hours > 0:
+        return f"{hours}:{minutes:02d}:{seconds:02d}"
+    return f"{minutes:02d}:{seconds:02d}"
+
+
+def _resample_mono_to_16k(
+    audio: np.ndarray,
+    src_rate: int,
+    src_channels: int = 1,
+) -> np.ndarray:
+    """Converte un buffer audio in float32 mono a 16kHz."""
+    if audio is None or audio.size == 0:
+        return np.empty(0, dtype=np.float32)
+
+    arr = np.asarray(audio, dtype=np.float32)
+    if arr.ndim == 2:
+        mono = np.mean(arr, axis=1, dtype=np.float32)
+    elif src_channels > 1:
+        usable = (arr.size // src_channels) * src_channels
+        if usable <= 0:
+            return np.empty(0, dtype=np.float32)
+        mono = np.mean(arr[:usable].reshape(-1, src_channels), axis=1, dtype=np.float32)
+    else:
+        mono = arr.reshape(-1)
+
+    sr = int(src_rate or LIVE_SAMPLE_RATE)
+    if sr == LIVE_SAMPLE_RATE or mono.size == 0:
+        return mono.astype(np.float32, copy=False)
+    if sr % LIVE_SAMPLE_RATE == 0:
+        down = sr // LIVE_SAMPLE_RATE
+        return signal.resample_poly(mono, up=1, down=down).astype(np.float32)
+    g = math.gcd(LIVE_SAMPLE_RATE, sr)
+    return signal.resample_poly(
+        mono,
+        up=LIVE_SAMPLE_RATE // g,
+        down=sr // g,
+    ).astype(np.float32)
+
+
+class LiveAudioChunker:
+    """
+    Scrive in tempo reale un file WAV 16kHz mono e segmenta il flusso in chunk
+    vocali pronti per la trascrizione incrementale.
+    """
+
+    def __init__(
+        self,
+        wav_path: str,
+        sample_rate: int = LIVE_SAMPLE_RATE,
+        speech_rms_threshold: float = 0.008,
+        min_chunk_s: float = 1.8,
+        pause_commit_s: float = 0.85,
+        max_chunk_s: float = 7.5,
+        preroll_s: float = 0.30,
+    ):
+        self.wav_path = wav_path
+        self.sample_rate = int(sample_rate)
+        self.speech_rms_threshold = float(speech_rms_threshold)
+        self.min_chunk_s = float(min_chunk_s)
+        self.pause_commit_s = float(pause_commit_s)
+        self.max_chunk_s = float(max_chunk_s)
+        self.preroll_samples = max(0, int(round(float(preroll_s) * self.sample_rate)))
+
+        parent_dir = os.path.dirname(os.path.abspath(wav_path))
+        if parent_dir:
+            os.makedirs(parent_dir, exist_ok=True)
+        self._wf = wave.open(wav_path, "wb")
+        self._wf.setnchannels(1)
+        self._wf.setsampwidth(2)
+        self._wf.setframerate(self.sample_rate)
+        self._closed = False
+
+        self._total_samples: int = 0
+        self._in_speech: bool = False
+        self._chunk_start_sample: int = 0
+        self._active_parts: List[np.ndarray] = []
+        self._active_samples: int = 0
+        self._silence_samples: int = 0
+        self._preroll_buf: Deque[np.ndarray] = collections.deque()
+        self._preroll_len: int = 0
+        self._subframe_samples: int = max(320, int(round(0.10 * self.sample_rate)))
+
+    @property
+    def elapsed_ms(self) -> int:
+        return int(round(self._total_samples * 1000.0 / float(self.sample_rate)))
+
+    def _append_preroll(self, sub: np.ndarray):
+        if self.preroll_samples <= 0 or sub.size == 0:
+            return
+        self._preroll_buf.append(sub)
+        self._preroll_len += int(sub.size)
+        while self._preroll_len > self.preroll_samples and self._preroll_buf:
+            head = self._preroll_buf[0]
+            excess = self._preroll_len - self.preroll_samples
+            if head.size <= excess:
+                self._preroll_buf.popleft()
+                self._preroll_len -= int(head.size)
+            else:
+                self._preroll_buf[0] = head[excess:]
+                self._preroll_len -= excess
+                break
+
+    def _consume_preroll(self) -> np.ndarray:
+        if not self._preroll_buf:
+            return np.empty(0, dtype=np.float32)
+        arr = np.concatenate(list(self._preroll_buf))
+        self._preroll_buf.clear()
+        self._preroll_len = 0
+        return arr.astype(np.float32, copy=False)
+
+    def _pop_active_chunk(self) -> Optional[Tuple[int, int, np.ndarray]]:
+        if not self._active_parts or self._active_samples <= 0:
+            self._in_speech = False
+            self._active_parts.clear()
+            self._active_samples = 0
+            self._silence_samples = 0
+            return None
+        audio = np.concatenate(self._active_parts).astype(np.float32, copy=False)
+        start_ms = int(round(self._chunk_start_sample * 1000.0 / float(self.sample_rate)))
+        end_sample = self._chunk_start_sample + int(audio.size)
+        end_ms = max(start_ms + 100, int(round(end_sample * 1000.0 / float(self.sample_rate))))
+        self._in_speech = False
+        self._active_parts = []
+        self._active_samples = 0
+        self._silence_samples = 0
+        return (start_ms, end_ms, audio)
+
+    def feed(
+        self,
+        samples_16k: np.ndarray,
+        paused: bool = False,
+    ) -> Tuple[List[Tuple[int, int, np.ndarray]], float, int]:
+        if paused or self._closed:
+            return [], 0.0, self.elapsed_ms
+
+        arr = np.asarray(samples_16k, dtype=np.float32).reshape(-1)
+        if arr.size == 0:
+            return [], 0.0, self.elapsed_ms
+
+        pcm16 = np.clip(arr * 32767.0, -32768.0, 32767.0).astype(np.int16)
+        self._wf.writeframes(pcm16.tobytes())
+
+        block_rms = float(np.sqrt(np.mean(arr * arr)))
+        vu_level = min(1.0, block_rms * 6.0)
+
+        committed: List[Tuple[int, int, np.ndarray]] = []
+        offset = 0
+        n_total = int(arr.size)
+        step = self._subframe_samples
+
+        while offset < n_total:
+            sub = arr[offset : offset + step]
+            sub_len = int(sub.size)
+            cur_sample = self._total_samples
+            self._total_samples += sub_len
+            offset += sub_len
+
+            sub_rms = float(np.sqrt(np.mean(sub * sub)))
+            is_speech = sub_rms >= self.speech_rms_threshold
+
+            if not self._in_speech:
+                if is_speech:
+                    pre = self._consume_preroll()
+                    self._chunk_start_sample = max(0, cur_sample - int(pre.size))
+                    self._active_parts = ([pre, sub] if pre.size > 0 else [sub])
+                    self._active_samples = int(pre.size) + sub_len
+                    self._silence_samples = 0
+                    self._in_speech = True
+                else:
+                    self._append_preroll(sub)
+            else:
+                self._active_parts.append(sub)
+                self._active_samples += sub_len
+                if is_speech:
+                    self._silence_samples = 0
+                else:
+                    self._silence_samples += sub_len
+
+                active_s = self._active_samples / float(self.sample_rate)
+                silence_s = self._silence_samples / float(self.sample_rate)
+                if (silence_s >= self.pause_commit_s and active_s >= self.min_chunk_s) or (
+                    active_s >= self.max_chunk_s
+                ):
+                    chunk = self._pop_active_chunk()
+                    if chunk is not None:
+                        committed.append(chunk)
+                elif silence_s >= self.pause_commit_s and active_s < 0.35:
+                    # Rumore breve / click isolato: scarta senza trascrivere
+                    self._in_speech = False
+                    self._active_parts = []
+                    self._active_samples = 0
+                    self._silence_samples = 0
+
+        return committed, vu_level, self.elapsed_ms
+
+    def flush(self) -> Optional[Tuple[int, int, np.ndarray]]:
+        if not self._in_speech or self._active_samples < int(0.35 * self.sample_rate):
+            self._in_speech = False
+            self._active_parts = []
+            self._active_samples = 0
+            self._silence_samples = 0
+            return None
+        return self._pop_active_chunk()
+
+    def close(self) -> str:
+        if not self._closed:
+            self._closed = True
+            try:
+                self._wf.close()
+            except Exception:
+                pass
+        return self.wav_path
+
+
+class _WasapiLoopbackCapture:
+    """Cattura l'audio di sistema Windows (WASAPI Loopback) su thread COM dedicato."""
+
+    def __init__(
+        self,
+        on_audio: Callable[[np.ndarray], None],
+        on_error: Callable[[str], None],
+    ):
+        self._on_audio = on_audio
+        self._on_error = on_error
+        self._stop_ev = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+
+    def start(self):
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop_ev.clear()
+        self._thread = threading.Thread(
+            target=self._run,
+            daemon=True,
+            name="FlowLocalWasapiLoopback",
+        )
+        self._thread.start()
+
+    def stop(self, timeout: float = 2.0):
+        self._stop_ev.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=timeout)
+        self._thread = None
+
+    def _run(self):
+        import comtypes
+        from comtypes import CLSCTX_ALL, COMMETHOD, GUID, HRESULT, IUnknown
+        from pycaw.api.audioclient import IAudioClient
+        from pycaw.pycaw import AudioUtilities
+
+        class IAudioCaptureClient(IUnknown):
+            _iid_ = GUID("{C8ADBD64-E71E-48a0-A4DE-185C395CD317}")
+            _methods_ = [
+                COMMETHOD(
+                    [],
+                    HRESULT,
+                    "GetBuffer",
+                    (["out"], POINTER(POINTER(c_ubyte)), "ppData"),
+                    (["out"], POINTER(c_uint32), "pNumFramesToRead"),
+                    (["out"], POINTER(c_uint32), "pdwFlags"),
+                    (["out"], POINTER(c_uint64), "pu64DevicePosition"),
+                    (["out"], POINTER(c_uint64), "pu64QPCPosition"),
+                ),
+                COMMETHOD([], HRESULT, "ReleaseBuffer", (["in"], c_uint32, "NumFramesRead")),
+                COMMETHOD([], HRESULT, "GetNextPacketSize", (["out"], POINTER(c_uint32), "pNumFramesInNextPacket")),
+            ]
+
+        ac = None
+        comtypes.CoInitialize()
+        try:
+            spk = AudioUtilities.GetSpeakers()
+            if spk is None:
+                raise RuntimeError("Nessun dispositivo di uscita audio predefinito trovato.")
+            dev = getattr(spk, "_dev", spk)
+            ac = dev.Activate(IAudioClient._iid_, CLSCTX_ALL, None).QueryInterface(IAudioClient)
+            wf_ptr = ac.GetMixFormat()
+            wf = wf_ptr.contents
+            src_rate = int(wf.nSamplesPerSec or 48000)
+            src_ch = int(wf.nChannels or 2)
+            bits = int(wf.wBitsPerSample or 32)
+            wfmt_tag = int(wf.wFormatTag or 0)
+            block_align = int(wf.nBlockAlign or (src_ch * max(1, bits // 8)))
+
+            audclnt_streamflags_loopback = 0x00020000
+            ac.Initialize(0, audclnt_streamflags_loopback, 10_000_000, 0, wf_ptr, None)
+            cap = ac.GetService(IAudioCaptureClient._iid_).QueryInterface(IAudioCaptureClient)
+            ac.Start()
+
+            t_start = time.monotonic()
+            emitted_samples_16k = 0
+            audclnt_bufferflags_silent = 0x2
+
+            while not self._stop_ev.is_set():
+                got_packet = False
+                pkt_frames = int(cap.GetNextPacketSize())
+                while pkt_frames > 0 and not self._stop_ev.is_set():
+                    got_packet = True
+                    data_ptr, n_frames, flags, _dev_pos, _qpc_pos = cap.GetBuffer()
+                    try:
+                        n_fr = int(n_frames)
+                        if n_fr > 0:
+                            if flags & audclnt_bufferflags_silent:
+                                mono_src = np.zeros(n_fr, dtype=np.float32)
+                                resampled = _resample_mono_to_16k(mono_src, src_rate, src_channels=1)
+                            else:
+                                n_bytes = n_fr * block_align
+                                raw_bytes = ctypes.string_at(data_ptr, n_bytes)
+                                if bits == 16:
+                                    arr = np.frombuffer(raw_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+                                elif bits == 32 and wfmt_tag == 1:
+                                    arr = np.frombuffer(raw_bytes, dtype=np.int32).astype(np.float32) / 2147483648.0
+                                else:
+                                    arr = np.frombuffer(raw_bytes, dtype=np.float32)
+                                resampled = _resample_mono_to_16k(arr, src_rate, src_channels=src_ch)
+
+                            if resampled.size > 0:
+                                emitted_samples_16k += int(resampled.size)
+                                self._on_audio(resampled)
+                    finally:
+                        cap.ReleaseBuffer(n_frames)
+                    pkt_frames = int(cap.GetNextPacketSize())
+
+                # Se Windows non sta riproducendo alcun suono, WASAPI Loopback non emette pacchetti:
+                # generiamo silenzio allineato al clock reale per tenere sincronizzati WAV e [MM:SS].
+                if not got_packet:
+                    expected_samples = int((time.monotonic() - t_start) * LIVE_SAMPLE_RATE)
+                    missing = expected_samples - emitted_samples_16k
+                    if missing >= int(0.06 * LIVE_SAMPLE_RATE):
+                        silence = np.zeros(missing, dtype=np.float32)
+                        emitted_samples_16k += missing
+                        self._on_audio(silence)
+                    time.sleep(0.015)
+        except Exception as exc:
+            if not self._stop_ev.is_set():
+                self._on_error(f"Errore cattura audio di sistema (WASAPI): {exc}")
+        finally:
+            if ac is not None:
+                try:
+                    ac.Stop()
+                except Exception:
+                    pass
+            try:
+                comtypes.CoUninitialize()
+            except Exception:
+                pass
+
+
+class _MicCapture:
+    """Cattura microfono via sounddevice convertita a 16kHz mono."""
+
+    def __init__(
+        self,
+        on_audio: Callable[[np.ndarray], None],
+        on_error: Callable[[str], None],
+        device_idx: Optional[int] = None,
+    ):
+        self._on_audio = on_audio
+        self._on_error = on_error
+        self._device_idx = device_idx
+        self._stream = None
+
+    def start(self):
+        import sounddevice as sd
+
+        try:
+            dev_info = sd.query_devices(self._device_idx, "input")
+            src_rate = int(dev_info.get("default_samplerate") or 48000)
+
+            def _cb(indata, _frames, _time_info, _status):
+                if indata is None or indata.size == 0:
+                    return
+                res = _resample_mono_to_16k(indata.copy(), src_rate, src_channels=1)
+                if res.size > 0:
+                    self._on_audio(res)
+
+            self._stream = sd.InputStream(
+                samplerate=src_rate,
+                channels=1,
+                dtype="float32",
+                device=self._device_idx,
+                blocksize=int(src_rate * 0.05),
+                callback=_cb,
+            )
+            self._stream.start()
+        except Exception as exc:
+            self._on_error(f"Errore cattura microfono: {exc}")
+
+    def stop(self, timeout: float = 2.0):
+        _ = timeout
+        if self._stream is not None:
+            try:
+                self._stream.stop()
+                self._stream.close()
+            except Exception:
+                pass
+            self._stream = None
+
+
+class _MixedSystemMicCapture:
+    """Combina WASAPI Loopback (PC) e microfono su clock 16kHz condiviso."""
+
+    def __init__(
+        self,
+        on_audio: Callable[[np.ndarray], None],
+        on_error: Callable[[str], None],
+        device_idx: Optional[int] = None,
+    ):
+        self._on_audio = on_audio
+        self._on_error = on_error
+        self._mic_lock = threading.Lock()
+        self._mic_buf: Deque[np.ndarray] = collections.deque()
+        self._mic_len: int = 0
+        self._sys_cap = _WasapiLoopbackCapture(self._on_sys_samples, on_error)
+        self._mic_cap = _MicCapture(self._on_mic_samples, lambda _err: None, device_idx=device_idx)
+
+    def _on_mic_samples(self, arr: np.ndarray):
+        with self._mic_lock:
+            self._mic_buf.append(arr)
+            self._mic_len += int(arr.size)
+            max_cap = LIVE_SAMPLE_RATE * 2
+            while self._mic_len > max_cap and self._mic_buf:
+                drop = self._mic_buf.popleft()
+                self._mic_len -= int(drop.size)
+
+    def _pop_mic_samples(self, n: int) -> np.ndarray:
+        out = np.zeros(n, dtype=np.float32)
+        if n <= 0:
+            return out
+        with self._mic_lock:
+            taken = 0
+            while taken < n and self._mic_buf:
+                head = self._mic_buf[0]
+                need = n - taken
+                if head.size <= need:
+                    out[taken : taken + head.size] = head
+                    taken += int(head.size)
+                    self._mic_buf.popleft()
+                    self._mic_len -= int(head.size)
+                else:
+                    out[taken : taken + need] = head[:need]
+                    self._mic_buf[0] = head[need:]
+                    self._mic_len -= need
+                    taken += need
+        return out
+
+    def _on_sys_samples(self, sys_arr: np.ndarray):
+        mic_arr = self._pop_mic_samples(int(sys_arr.size))
+        mixed = np.clip(sys_arr + mic_arr, -1.0, 1.0).astype(np.float32, copy=False)
+        self._on_audio(mixed)
+
+    def start(self):
+        self._mic_cap.start()
+        self._sys_cap.start()
+
+    def stop(self, timeout: float = 2.0):
+        self._sys_cap.stop(timeout=timeout)
+        self._mic_cap.stop(timeout=timeout)
+
+
+class LiveTranscriptionSession(QObject):
+    """
+    Coordina cattura live WASAPI/Mic, scrittura WAV continua, chunking adattivo
+    e trascrizione incrementale thread-safe con Faster-Whisper.
+    """
+
+    segmentReady = pyqtSignal(int, int, str, list)       # start_ms, end_ms, text, words_list
+    levelUpdated = pyqtSignal(float, int)                # vu_level (0..1), elapsed_ms
+    statusChanged = pyqtSignal(str)
+    recordingStopped = pyqtSignal(str, list, int)        # wav_path, segments, total_duration_ms
+    errorOccurred = pyqtSignal(str)
+
+    def __init__(
+        self,
+        engine: Any = None,
+        source_mode: str = SOURCE_SYSTEM,
+        wav_path: Optional[str] = None,
+        transcribe_fn: Optional[Callable[[np.ndarray, int], Tuple[str, List[Dict[str, Any]]]]] = None,
+        custom_capture_factory: Optional[
+            Callable[[str, Callable[[np.ndarray], None], Callable[[str], None]], Any]
+        ] = None,
+        chunker_kwargs: Optional[Dict[str, Any]] = None,
+        parent: Optional[QObject] = None,
+    ):
+        super().__init__(parent)
+        self._engine = engine
+        self._source_mode = source_mode if source_mode in (SOURCE_SYSTEM, SOURCE_SYSTEM_MIC, SOURCE_MIC) else SOURCE_SYSTEM
+        self._transcribe_fn = transcribe_fn
+        self._custom_capture_factory = custom_capture_factory
+
+        if wav_path:
+            self._wav_path = wav_path
+        else:
+            ts_tag = f"{time.strftime('%Y%m%d_%H%M%S')}_{int((time.time() % 1) * 1000):03d}"
+            self._wav_path = str(get_temp_dir() / f"live_sbobina_{ts_tag}.wav")
+
+        c_kw = dict(chunker_kwargs or {})
+        self._chunker = LiveAudioChunker(self._wav_path, **c_kw)
+
+        self._lock = threading.Lock()
+        self._running = False
+        self._paused = False
+        self._stop_requested = False
+        self._capture: Any = None
+        self._job_queue: "queue.Queue[Optional[Tuple[int, int, np.ndarray]]]" = queue.Queue()
+        self._worker_thread: Optional[threading.Thread] = None
+        self._recorded_segments: List[Dict[str, Any]] = []
+        self._tail_context: str = ""
+        self._last_level_emit_ts: float = 0.0
+
+    def is_running(self) -> bool:
+        return bool(self._running)
+
+    def is_paused(self) -> bool:
+        return bool(self._paused)
+
+    def elapsed_ms(self) -> int:
+        return self._chunker.elapsed_ms
+
+    def source_mode(self) -> str:
+        return self._source_mode
+
+    def _create_capture(self, mode: str):
+        if self._custom_capture_factory is not None:
+            return self._custom_capture_factory(mode, self._on_audio_samples, self._on_capture_error)
+        mic_idx = getattr(self._engine, "current_device_idx", None) if self._engine is not None else None
+        if mode == SOURCE_MIC:
+            return _MicCapture(self._on_audio_samples, self._on_capture_error, device_idx=mic_idx)
+        if mode == SOURCE_SYSTEM_MIC:
+            return _MixedSystemMicCapture(self._on_audio_samples, self._on_capture_error, device_idx=mic_idx)
+        return _WasapiLoopbackCapture(self._on_audio_samples, self._on_capture_error)
+
+    def start(self):
+        if self._running:
+            return
+        self._running = True
+        self._paused = False
+        self._stop_requested = False
+        self._recorded_segments = []
+        self._tail_context = ""
+
+        self._worker_thread = threading.Thread(
+            target=self._transcribe_worker_loop,
+            daemon=True,
+            name="FlowLocalLiveWhisperWorker",
+        )
+        self._worker_thread.start()
+
+        self._capture = self._create_capture(self._source_mode)
+        self._capture.start()
+        self.statusChanged.emit("In ascolto...")
+
+    def set_paused(self, paused: bool):
+        self._paused = bool(paused)
+        self.levelUpdated.emit(0.0 if self._paused else 0.05, self._chunker.elapsed_ms)
+        self.statusChanged.emit("In pausa" if self._paused else "In ascolto...")
+
+    def switch_source(self, new_source: str):
+        if new_source not in (SOURCE_SYSTEM, SOURCE_SYSTEM_MIC, SOURCE_MIC) or new_source == self._source_mode:
+            return
+        self._source_mode = new_source
+        if not self._running:
+            return
+        old_cap = self._capture
+        self._capture = None
+        if old_cap is not None:
+            try:
+                old_cap.stop(timeout=1.5)
+            except Exception:
+                pass
+        self._capture = self._create_capture(self._source_mode)
+        self._capture.start()
+
+    def stop(self):
+        if not self._running or self._stop_requested:
+            return
+        self._stop_requested = True
+        self.statusChanged.emit("Finalizzazione trascrizione...")
+
+        def _finalize():
+            cap = self._capture
+            self._capture = None
+            if cap is not None:
+                try:
+                    cap.stop(timeout=2.0)
+                except Exception:
+                    pass
+
+            with self._lock:
+                rem = self._chunker.flush()
+            if rem is not None:
+                self._job_queue.put(rem)
+            self._job_queue.put(None)
+
+            if self._worker_thread is not None and self._worker_thread.is_alive():
+                self._worker_thread.join(timeout=25.0)
+
+            with self._lock:
+                dur_ms = self._chunker.elapsed_ms
+                wav_path = self._chunker.close()
+                segs = list(self._recorded_segments)
+
+            self._running = False
+            self.recordingStopped.emit(wav_path, segs, dur_ms)
+
+        threading.Thread(target=_finalize, daemon=True, name="FlowLocalLiveStop").start()
+
+    def _on_capture_error(self, msg: str):
+        self.errorOccurred.emit(msg)
+
+    def _on_audio_samples(self, samples_16k: np.ndarray):
+        if not self._running or self._stop_requested:
+            return
+        with self._lock:
+            chunks, vu, elapsed = self._chunker.feed(samples_16k, paused=self._paused)
+        for ch in chunks:
+            self._job_queue.put(ch)
+        now = time.monotonic()
+        if (now - self._last_level_emit_ts) >= 0.06:
+            self._last_level_emit_ts = now
+            self.levelUpdated.emit(float(vu), int(elapsed))
+
+    def _transcribe_worker_loop(self):
+        while True:
+            item = self._job_queue.get()
+            if item is None:
+                break
+            start_ms, end_ms, chunk_audio = item
+            try:
+                self.statusChanged.emit("Trascrizione live...")
+                text, words = self._transcribe_chunk(chunk_audio, start_ms, end_ms)
+                if text:
+                    seg_entry = {
+                        "start": round(start_ms / 1000.0, 3),
+                        "end": round(max(end_ms, start_ms + 200) / 1000.0, 3),
+                        "text": text,
+                        "words": words,
+                    }
+                    self._recorded_segments.append(seg_entry)
+                    self._tail_context = f"{self._tail_context} {text}".strip()[-80:]
+                    self.segmentReady.emit(int(start_ms), int(end_ms), text, words)
+            except Exception as exc:
+                self.errorOccurred.emit(f"Errore trascrizione live: {exc}")
+            finally:
+                if not self._stop_requested and not self._paused:
+                    self.statusChanged.emit("In ascolto...")
+
+    def _transcribe_chunk(
+        self,
+        chunk_audio: np.ndarray,
+        start_ms: int,
+        end_ms: int,
+    ) -> Tuple[str, List[Dict[str, Any]]]:
+        _ = end_ms
+        if self._transcribe_fn is not None:
+            res = self._transcribe_fn(chunk_audio, start_ms)
+            if isinstance(res, tuple):
+                return str(res[0] or "").strip(), list(res[1] or [])
+            return str(res or "").strip(), []
+
+        if self._engine is None:
+            return "", []
+
+        dur_s = len(chunk_audio) / float(WHISPER_SAMPLE_RATE)
+        if dur_s < 0.20:
+            return "", []
+
+        norm_audio, p98 = normalize_audio_robust(chunk_audio)
+        if p98 < 0.005:
+            return "", []
+
+        tail_sil = np.zeros(int(WHISPER_SAMPLE_RATE * 0.35), dtype=np.float32)
+        audio_in = np.concatenate([norm_audio, tail_sil])
+
+        if not self._engine._model_ready.is_set():
+            self._engine._model_ready.wait(timeout=30.0)
+        if self._engine.model is None:
+            return "", []
+
+        db_prompt = ""
+        try:
+            db_prompt = db.get_whisper_initial_prompt(limit=18)
+        except Exception:
+            pass
+        base_prompt = f"{DEFAULT_WHISPER_INITIAL_PROMPT} {db_prompt}".strip() if db_prompt else DEFAULT_WHISPER_INITIAL_PROMPT
+        prompt = f"{base_prompt} {self._tail_context}".strip() if self._tail_context else base_prompt
+
+        beam_sz = compute_dynamic_beam_size(dur_s)
+        with self._engine._whisper_lock:
+            segs, _ = self._engine.model.transcribe(
+                audio_in,
+                beam_size=beam_sz,
+                language="it",
+                temperature=0.0,
+                condition_on_previous_text=False,
+                compression_ratio_threshold=2.2,
+                log_prob_threshold=-1.0,
+                no_speech_threshold=0.6,
+                word_timestamps=True,
+                vad_filter=True,
+                vad_parameters=dict(min_silence_duration_ms=500, speech_pad_ms=200),
+                initial_prompt=prompt,
+            )
+            segs = list(segs)
+
+        base_s = start_ms / 1000.0
+        parts: List[str] = []
+        words_out: List[Dict[str, Any]] = []
+        last_norm = ""
+        rep = 0
+
+        for seg in segs:
+            if getattr(seg, "no_speech_prob", 0.0) > 0.6:
+                continue
+            avg_lp = getattr(seg, "avg_logprob", 0.0)
+            if avg_lp is not None and avg_lp < -1.15:
+                continue
+            seg_txt = (getattr(seg, "text", "") or "").strip()
+            if not seg_txt or is_whisper_hallucination(seg_txt):
+                continue
+            seg_txt = normalize_phonetic_variants(seg_txt).strip()
+            if not seg_txt:
+                continue
+
+            norm_key = seg_txt.lower().rstrip(".,!?")
+            if norm_key == last_norm:
+                rep += 1
+                if rep >= 2:
+                    continue
+            else:
+                last_norm = norm_key
+                rep = 1
+
+            parts.append(seg_txt)
+            for w in getattr(seg, "words", None) or []:
+                w_str = (getattr(w, "word", "") or "").strip()
+                if not w_str:
+                    continue
+                ws = float(getattr(w, "start", getattr(seg, "start", 0.0)) or 0.0)
+                we = float(getattr(w, "end", ws) or ws)
+                words_out.append({
+                    "w": w_str,
+                    "s": round(base_s + ws, 3),
+                    "e": round(base_s + max(ws + 0.02, we), 3),
+                })
+
+        return " ".join(parts).strip(), words_out

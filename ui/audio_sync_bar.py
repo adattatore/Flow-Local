@@ -36,7 +36,9 @@ class AudioSyncBar(QFrame):
     """Smart Audio Bar contestuale per le sbobine con sincronizzazione parola-per-parola."""
 
     positionChangedMs = pyqtSignal(int)
+    durationChangedMs = pyqtSignal(int)
     playbackStateChanged = pyqtSignal(bool)
+    timelineToggled = pyqtSignal(bool)
 
     SPEED_STEPS = (1.0, 1.25, 1.5, 2.0)
 
@@ -112,6 +114,21 @@ class AudioSyncBar(QFrame):
         self.speed_btn.clicked.connect(self.cycle_speed)
         layout.addWidget(self.speed_btn)
 
+        self.timeline_btn = QPushButton("Timeline", self)
+        self.timeline_btn.setObjectName("AudioSyncTimelineBtn")
+        self.timeline_btn.setCheckable(True)
+        self.timeline_btn.setChecked(True)
+        self.timeline_btn.setFixedHeight(26)
+        self.timeline_btn.setMinimumWidth(64)
+        self.timeline_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.timeline_btn.setToolTip("Mostra o nascondi la timeline verticale sincronizzata della sbobina")
+        self.timeline_btn.toggled.connect(self.timelineToggled.emit)
+        layout.addWidget(self.timeline_btn)
+
+    @property
+    def player(self) -> QMediaPlayer:
+        return self._player
+
     def _connect_player_signals(self):
         self._player.positionChanged.connect(self._on_player_position_changed)
         self._player.durationChanged.connect(self._on_player_duration_changed)
@@ -151,6 +168,7 @@ class AudioSyncBar(QFrame):
         self.time_label.setText("00:00 / 00:00")
         self.play_btn.setText("")
         self.play_btn.setIcon(get_icon("play", size=14))
+        self.durationChangedMs.emit(0)
         self.hide()
 
     def is_active(self) -> bool:
@@ -206,6 +224,7 @@ class AudioSyncBar(QFrame):
         self._duration_ms = max(0, int(duration_ms))
         self.slider.setRange(0, self._duration_ms)
         self._update_time_label(self._player.position(), self._duration_ms)
+        self.durationChangedMs.emit(self._duration_ms)
 
     def _on_player_position_changed(self, pos_ms: int):
         pos_ms = max(0, int(pos_ms))
