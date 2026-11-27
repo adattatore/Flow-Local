@@ -57,6 +57,7 @@ ROLE_FOLDER_COLOR = Qt.ItemDataRole.UserRole + 2
 ROLE_IS_FOLDER = Qt.ItemDataRole.UserRole + 3
 ROLE_LOCKED_FOLDER = Qt.ItemDataRole.UserRole + 4
 ROLE_STATUS_ICON = Qt.ItemDataRole.UserRole + 5
+ROLE_ACTIVITY_DOT = Qt.ItemDataRole.UserRole + 6
 
 
 def make_vector_folder_icon(color_hex: str, size: int = 18) -> QIcon:
@@ -105,6 +106,7 @@ class SamsungNotesItemDelegate(QStyledItemDelegate):
         is_hovered = bool(opt.state & QStyle.StateFlag.State_MouseOver)
         is_locked = bool(index.data(ROLE_LOCKED_FOLDER))
         status_icon = index.data(ROLE_STATUS_ICON)
+        dot_color = index.data(ROLE_ACTIVITY_DOT)
 
         # Riserva spazio fisso a destra: evita che il titolo venga coperto o si sposti su hover
         right_reserve = 0
@@ -114,6 +116,8 @@ class SamsungNotesItemDelegate(QStyledItemDelegate):
             right_reserve = 32
         elif isinstance(status_icon, QIcon) and not status_icon.isNull():
             right_reserve = 26
+        if dot_color:
+            right_reserve = max(right_reserve + 16, 24)
 
         # Disegna background/selezione/icona/testo standard con spazio riservato
         saved_rect = opt.rect
@@ -155,6 +159,21 @@ class SamsungNotesItemDelegate(QStyledItemDelegate):
             painter.setPen(QPen(num_col))
             painter.drawText(count_rect, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, txt)
             cur_right -= int(w) + 6
+
+        # Pallino discreto attività non letta (categorie collassate)
+        if dot_color:
+            dc = QColor(str(dot_color))
+            if dc.isValid():
+                halo = QColor(dc)
+                halo.setAlpha(65)
+                cx = float(cur_right - 5)
+                cy = float(row_rect.top() + row_rect.height() / 2.0)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QBrush(halo))
+                painter.drawEllipse(QPoint(int(cx), int(cy)), 5, 5)
+                painter.setBrush(QBrush(dc))
+                painter.drawEllipse(QPoint(int(cx), int(cy)), 3, 3)
+                cur_right -= 14
 
         # Icona vettoriale di stato a destra (es. lock attivo su nota di gruppo)
         if isinstance(status_icon, QIcon) and not status_icon.isNull():
@@ -208,6 +227,14 @@ class SamsungNotesTreeWidget(QTreeWidget):
     addNoteToFavoritesRequested = pyqtSignal(int)                # note_id
     restoreNoteToFolderRequested = pyqtSignal(int, object)       # note_id, target_folder_id (int | None)
     groupNoteMovedToSubjectRequested = pyqtSignal(int, dict, str)  # group_id, note_item, target_subject
+    createGroupChannelRequested = pyqtSignal(int, str)           # group_id, category_id
+    togglePinGroupCategoryRequested = pyqtSignal(int, str)       # group_id, category_id
+    renameGroupCategoryRequested = pyqtSignal(int, str)          # group_id, category_id
+    deleteGroupCategoryRequested = pyqtSignal(int, str)          # group_id, category_id
+    toggleGroupChannelPolicyRequested = pyqtSignal(int, dict)    # group_id, channel_dict
+    deleteGroupChannelRequested = pyqtSignal(int, dict)          # group_id, channel_dict
+    newGroupNoteInSubjectRequested = pyqtSignal(int, str)        # group_id, subject_name
+    groupCategoryToggled = pyqtSignal(int, str, bool)            # group_id, category_id, is_expanded
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -239,9 +266,27 @@ class SamsungNotesTreeWidget(QTreeWidget):
         self.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)
         self.setDefaultDropAction(Qt.DropAction.MoveAction)
 
-        # Menu contestuale tasto destro
+        # Menu contestuale tasto destro & hook Smart Accordion categorie gruppo
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._on_context_menu)
+        self.itemExpanded.connect(self._on_item_expanded_sig)
+        self.itemCollapsed.connect(self._on_item_collapsed_sig)
+
+    def _on_item_expanded_sig(self, item: QTreeWidgetItem):
+        self._emit_group_category_toggle(item, True)
+
+    def _on_item_collapsed_sig(self, item: QTreeWidgetItem):
+        self._emit_group_category_toggle(item, False)
+
+    def _emit_group_category_toggle(self, item: QTreeWidgetItem, expanded: bool):
+        if self.signalsBlocked() or item is None:
+            return
+        data = item.data(0, ROLE_NODE_DATA)
+        if data and data[0] == "group_category" and len(data) >= 3:
+            cat_dict = data[2] if isinstance(data[2], dict) else {}
+            cid = str(cat_dict.get("id") or "")
+            if cid:
+                self.groupCategoryToggled.emit(int(data[1]), cid, bool(expanded))
 
     def set_theme_palette(self, palette: Dict[str, str]):
         self._palette = dict(palette or {})
@@ -293,7 +338,7 @@ class SamsungNotesTreeWidget(QTreeWidget):
             item = self.itemAt(event.pos())
             if item is not None:
                 data = item.data(0, ROLE_NODE_DATA)
-                if data and data[0] in ("note", "trashed_note", "group_note", "group_board"):
+                if data and data[0] in ("note", "trashed_note", "group_note", "group_board", "group_channel"):
                     self.nodeMiddleClicked.emit(data)
                     event.accept()
                     return
@@ -326,7 +371,7 @@ class SamsungNotesTreeWidget(QTreeWidget):
             item = self.itemAt(event.pos())
             if dist < QApplication.startDragDistance() and item is not None and item is self._left_press_item:
                 data = item.data(0, ROLE_NODE_DATA)
-                if data and data[0] in ("note", "trashed_note", "group_note", "group_board", "todos", "graph"):
+                if data and data[0] in ("note", "trashed_note", "group_note", "group_board", "group_channel", "todos", "graph"):
                     self.nodeLeftClicked.emit(data)
             self._left_press_pos = None
             self._left_press_item = None
@@ -342,7 +387,7 @@ class SamsungNotesTreeWidget(QTreeWidget):
         md = super().mimeData(items)
         if items:
             data = items[0].data(0, ROLE_NODE_DATA)
-            if data and data[0] in ("note", "trashed_note", "group_note", "group_board"):
+            if data and data[0] in ("note", "trashed_note", "group_note", "group_board", "group_channel"):
                 try:
                     md.setData("application/x-flownotes-node", json.dumps(list(data)).encode("utf-8"))
                 except Exception:
@@ -354,7 +399,7 @@ class SamsungNotesTreeWidget(QTreeWidget):
             item = self.itemAt(event.pos())
             if item is not None:
                 data = item.data(0, ROLE_NODE_DATA)
-                if data and data[0] in ("note", "trashed_note", "group_note", "group_board"):
+                if data and data[0] in ("note", "trashed_note", "group_note", "group_board", "group_channel"):
                     self.nodeDoubleClicked.emit(data)
                     event.accept()
                     return
@@ -461,6 +506,67 @@ class SamsungNotesTreeWidget(QTreeWidget):
                 self.openInNewTabRequested.emit(data)
             elif chosen == act_split:
                 self.openInSplitRequested.emit(data)
+        elif data[0] == "group_category":
+            gid = int(data[1])
+            cat_dict = dict(data[2]) if len(data) > 2 and isinstance(data[2], dict) else {}
+            cid = str(cat_dict.get("id") or "")
+            is_gen = bool(cat_dict.get("is_general"))
+            is_pinned = bool(cat_dict.get("is_pinned"))
+            act_new_ch = menu.addAction(get_icon("plus", size=14), "Nuovo Canale qui...")
+            act_pin = None
+            if not is_gen:
+                act_pin = menu.addAction(
+                    get_icon("pin_fill" if is_pinned else "pin", role="accent", size=14),
+                    "Sblocca categoria (togli Pin)" if is_pinned else "Fissa categoria (Pin sempre aperta)",
+                )
+            menu.addSeparator()
+            act_ren = menu.addAction(get_icon("edit", size=14), "Rinomina categoria")
+            act_del = menu.addAction(get_icon("trash", role="danger", size=14), "Elimina categoria")
+            act_del.setEnabled(not is_gen)
+            chosen = menu.exec(global_pos)
+            if chosen == act_new_ch:
+                self.createGroupChannelRequested.emit(gid, cid)
+            elif act_pin is not None and chosen == act_pin:
+                self.togglePinGroupCategoryRequested.emit(gid, cid)
+            elif chosen == act_ren:
+                self.renameGroupCategoryRequested.emit(gid, cid)
+            elif chosen == act_del:
+                self.deleteGroupCategoryRequested.emit(gid, cid)
+        elif data[0] == "group_channel":
+            gid = int(data[1])
+            ch_dict = dict(data[2]) if len(data) > 2 and isinstance(data[2], dict) else {}
+            is_admin_only = (ch_dict.get("write_policy") == "admin_only")
+            act_tab = menu.addAction(get_icon("plus", size=14), "Apri in nuova scheda")
+            act_split = menu.addAction(get_icon("split_h", size=14), "Affianca a destra (Split View)")
+            menu.addSeparator()
+            act_pol = menu.addAction(
+                get_icon("lock_open" if is_admin_only else "lock", role="warning", size=14),
+                'Permessi: Imposta "Tutti pubblicano"' if is_admin_only else 'Permessi: Imposta "Solo Admin pubblica"',
+            )
+            act_del = menu.addAction(get_icon("trash", role="danger", size=14), "Elimina canale")
+            chosen = menu.exec(global_pos)
+            if chosen == act_tab:
+                self.openInNewTabRequested.emit(data)
+            elif chosen == act_split:
+                self.openInSplitRequested.emit(data)
+            elif chosen == act_pol:
+                self.toggleGroupChannelPolicyRequested.emit(gid, ch_dict)
+            elif chosen == act_del:
+                self.deleteGroupChannelRequested.emit(gid, ch_dict)
+        elif data[0] == "group_subject":
+            gid = int(data[1])
+            subj_name = str(data[2])
+            ch_dict = dict(data[3]) if len(data) > 3 and isinstance(data[3], dict) else None
+            act_new_note = menu.addAction(get_icon("note_pencil", size=14), "Nuova nota in questo canale")
+            act_del = None
+            if ch_dict is not None:
+                menu.addSeparator()
+                act_del = menu.addAction(get_icon("trash", role="danger", size=14), "Elimina canale")
+            chosen = menu.exec(global_pos)
+            if chosen == act_new_note:
+                self.newGroupNoteInSubjectRequested.emit(gid, subj_name)
+            elif act_del is not None and chosen == act_del:
+                self.deleteGroupChannelRequested.emit(gid, ch_dict)
         elif data[0] == "group_note":
             gid = int(data[1])
             item_dict = dict(data[2]) if len(data) > 2 and isinstance(data[2], dict) else {}

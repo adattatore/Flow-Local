@@ -2540,7 +2540,7 @@ class DatabaseManager:
                 int(subject_id) if subject_id is not None else None,
                 (exam_title or "Esame").strip(),
                 (exam_date or "").strip(),
-                max(1, int(cfu or 6)),
+                max(0, int(cfu)) if cfu is not None else 0,
                 max(0, int(target_notes_count or 0)),
             ),
         )

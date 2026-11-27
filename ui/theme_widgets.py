@@ -1462,3 +1462,235 @@ class AnimatedSegmentedBox(QFrame):
         super().resizeEvent(event)
         self.sync_pill_geometry()
 
+
+class ShimmerSkeletonWidget(QWidget):
+    """Segnaposto skeleton animato (QPainter shimmer, 0% CPU quando nascosto)."""
+
+    def __init__(
+        self,
+        variant: str = "card",
+        is_dark: bool = True,
+        accent_hex: str = "#6366F1",
+        parent: Optional[QWidget] = None,
+    ):
+        super().__init__(parent)
+        self._variant = variant if variant in ("card", "row", "bubble", "bar") else "card"
+        self._is_dark = bool(is_dark)
+        self._accent_hex = accent_hex or "#6366F1"
+        self._phase: float = 0.0
+
+        heights = {"card": 96, "row": 52, "bubble": 54, "bar": 4}
+        self.setFixedHeight(heights[self._variant])
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(33)
+        self._timer.timeout.connect(self._advance_phase)
+
+    def set_theme(self, is_dark: bool, accent_hex: str = "#6366F1"):
+        self._is_dark = bool(is_dark)
+        self._accent_hex = accent_hex or "#6366F1"
+        self.update()
+
+    def _advance_phase(self):
+        self._phase = (self._phase + 0.032) % 1.0
+        self.update()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self._timer.isActive():
+            self._timer.start()
+
+    def hideEvent(self, event):
+        if self._timer.isActive():
+            self._timer.stop()
+        super().hideEvent(event)
+
+    def closeEvent(self, event):
+        if self._timer.isActive():
+            self._timer.stop()
+        super().closeEvent(event)
+
+    def _draw_shimmer_rect(self, p: QPainter, rect: QRectF, radius: float, base_col: QColor, hi_col: QColor):
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(base_col)
+        p.drawRoundedRect(rect, radius, radius)
+
+        w = max(1.0, float(self.width()))
+        sweep_x = (self._phase * 1.6 - 0.3) * w
+        span = max(80.0, w * 0.38)
+        grad = QLinearGradient(sweep_x - span * 0.5, rect.top(), sweep_x + span * 0.5, rect.top())
+        transp = QColor(hi_col)
+        transp.setAlpha(0)
+        grad.setColorAt(0.0, transp)
+        grad.setColorAt(0.5, hi_col)
+        grad.setColorAt(1.0, transp)
+        p.setBrush(grad)
+        p.drawRoundedRect(rect, radius, radius)
+
+    def paintEvent(self, _event):
+        w = float(self.width())
+        h = float(self.height())
+        if w <= 2 or h <= 2:
+            return
+
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        acc = QColor(self._accent_hex)
+        if not acc.isValid():
+            acc = QColor("#6366F1")
+
+        if self._is_dark:
+            card_bg = QColor(255, 255, 255, 10)
+            card_bd = QColor(148, 163, 184, 34)
+            bar_base = QColor(148, 163, 184, 38)
+            hi_col = QColor(
+                min(255, 195 + acc.red() // 5),
+                min(255, 205 + acc.green() // 5),
+                min(255, 225 + acc.blue() // 5),
+                72,
+            )
+        else:
+            card_bg = QColor(15, 23, 42, 8)
+            card_bd = QColor(15, 23, 42, 24)
+            bar_base = QColor(15, 23, 42, 26)
+            hi_col = QColor(255, 255, 255, 145)
+
+        if self._variant == "bar":
+            bar_acc = QColor(acc)
+            bar_acc.setAlpha(155)
+            self._draw_shimmer_rect(p, QRectF(0.0, 0.0, w, h), h * 0.5, bar_base, bar_acc)
+            p.end()
+            return
+
+        if self._variant == "bubble":
+            self._draw_shimmer_rect(p, QRectF(0.0, 4.0, max(40.0, w * 0.92), 11.0), 5.5, bar_base, hi_col)
+            self._draw_shimmer_rect(p, QRectF(0.0, 21.0, max(36.0, w * 0.78), 11.0), 5.5, bar_base, hi_col)
+            self._draw_shimmer_rect(p, QRectF(0.0, 38.0, max(28.0, w * 0.52), 10.0), 5.0, bar_base, hi_col)
+            p.end()
+            return
+
+        # Outer card shell for 'card' and 'row'
+        p.setPen(QPen(card_bd, 1.0))
+        p.setBrush(card_bg)
+        p.drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), 10.0, 10.0)
+
+        if self._variant == "row":
+            pill_w = min(84.0, max(54.0, w * 0.16))
+            self._draw_shimmer_rect(p, QRectF(14.0, 15.0, pill_w, 22.0), 6.0, bar_base, hi_col)
+            text_x = 14.0 + pill_w + 12.0
+            avail_w = max(40.0, w - text_x - 110.0)
+            self._draw_shimmer_rect(p, QRectF(text_x, 12.0, avail_w * 0.68, 12.0), 5.0, bar_base, hi_col)
+            self._draw_shimmer_rect(p, QRectF(text_x, 30.0, avail_w * 0.45, 9.0), 4.5, bar_base, hi_col)
+            self._draw_shimmer_rect(p, QRectF(max(text_x, w - 96.0), 15.0, 82.0, 22.0), 6.0, bar_base, hi_col)
+            p.end()
+            return
+
+        # 'card' layout
+        inner_w = max(60.0, w - 28.0)
+        self._draw_shimmer_rect(p, QRectF(14.0, 12.0, min(72.0, inner_w * 0.22), 14.0), 5.0, bar_base, hi_col)
+        self._draw_shimmer_rect(p, QRectF(96.0, 14.0, min(140.0, max(40.0, inner_w - 86.0)), 10.0), 5.0, bar_base, hi_col)
+        self._draw_shimmer_rect(p, QRectF(14.0, 35.0, inner_w * 0.62, 14.0), 5.5, bar_base, hi_col)
+        self._draw_shimmer_rect(p, QRectF(14.0, 57.0, inner_w * 0.94, 10.0), 5.0, bar_base, hi_col)
+        self._draw_shimmer_rect(p, QRectF(14.0, 74.0, inner_w * 0.72, 10.0), 5.0, bar_base, hi_col)
+        p.end()
+
+
+class SkeletonFeedPlaceholder(QWidget):
+    """Raccolta di segnaposto skeleton con didascalia opzionale per liste e feed in caricamento."""
+
+    def __init__(
+        self,
+        count: int = 3,
+        variant: str = "card",
+        message: str = "",
+        is_dark: bool = True,
+        accent_hex: str = "#6366F1",
+        parent: Optional[QWidget] = None,
+    ):
+        super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 4, 0, 4)
+        lay.setSpacing(10)
+
+        self.caption_lbl = QLabel(message or "")
+        self.caption_lbl.setWordWrap(True)
+        self.caption_lbl.setVisible(bool(message))
+        lay.addWidget(self.caption_lbl)
+
+        self.skeletons: List[ShimmerSkeletonWidget] = []
+        for _ in range(max(1, int(count))):
+            sk = ShimmerSkeletonWidget(variant=variant, is_dark=is_dark, accent_hex=accent_hex, parent=self)
+            self.skeletons.append(sk)
+            lay.addWidget(sk)
+
+        self.set_theme(is_dark, accent_hex)
+
+    def set_theme(self, is_dark: bool, accent_hex: str = "#6366F1", sub_color: Optional[str] = None):
+        fg = sub_color or ("#94A3B8" if is_dark else "#64748B")
+        self.caption_lbl.setStyleSheet(f"color: {fg}; font-size: 12px; font-weight: 600; background: transparent; border: none;")
+        for sk in self.skeletons:
+            sk.set_theme(is_dark, accent_hex)
+
+
+class ShimmerStatusBanner(QFrame):
+    """Banner compatto nascosto a riposo con barra shimmer animata per operazioni AI o Drive in corso."""
+
+    def __init__(
+        self,
+        theme_key: str = "obsidian",
+        palette: Optional[Dict[str, str]] = None,
+        is_dark: bool = True,
+        parent: Optional[QWidget] = None,
+    ):
+        super().__init__(parent)
+        self._palette = dict(palette or _resolve_palette(theme_key))
+        self._is_dark = bool(is_dark)
+        self.setObjectName("FGShimmerBanner")
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(10, 7, 10, 6)
+        lay.setSpacing(5)
+
+        self.message_lbl = QLabel("")
+        self.message_lbl.setWordWrap(True)
+        lay.addWidget(self.message_lbl)
+
+        accent = self._palette.get("accent") or "#6366F1"
+        self.shimmer_bar = ShimmerSkeletonWidget(variant="bar", is_dark=is_dark, accent_hex=accent, parent=self)
+        lay.addWidget(self.shimmer_bar)
+
+        self.set_theme(self._palette, is_dark=is_dark)
+        self.hide()
+
+    def start(self, message: str):
+        self.message_lbl.setText((message or "Elaborazione in corso...").strip())
+        self.show()
+
+    def update_message(self, message: str):
+        if message:
+            self.message_lbl.setText(message.strip())
+
+    def stop(self):
+        self.hide()
+
+    def set_theme(self, palette: Dict[str, str], is_dark: bool = True):
+        self._palette = dict(palette or {})
+        self._is_dark = bool(is_dark)
+        bg = self._palette.get("card_bg") or ("#181F2E" if is_dark else "#FFFFFF")
+        bd = self._palette.get("card_border") or ("#2A3346" if is_dark else "#CBD5E1")
+        fg = self._palette.get("title") or ("#F8FAFC" if is_dark else "#0F172A")
+        accent = self._palette.get("accent") or "#6366F1"
+        self.setStyleSheet(
+            f"QFrame#FGShimmerBanner {{ background-color: {bg}; border: 1px solid {bd}; border-radius: 8px; }}"
+        )
+        self.message_lbl.setStyleSheet(
+            f"color: {fg}; font-size: 11.5px; font-weight: 600; background: transparent; border: none;"
+        )
+        self.shimmer_bar.set_theme(is_dark, accent)
+
+

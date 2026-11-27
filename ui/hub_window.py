@@ -15,7 +15,7 @@ con altezza minima esplicita, liste scorrevoli anti-compressione.
 """
 
 from datetime import datetime, date as dt_date, timedelta
-from typing import Callable, Dict, List, Optional, Any
+from typing import Callable, Dict, List, Optional, Any, Tuple
 import ctypes
 from ctypes import wintypes
 import os
@@ -77,6 +77,8 @@ from ui.notes_tree import (
     ROLE_FOLDER_COLOR,
     ROLE_IS_FOLDER,
     ROLE_LOCKED_FOLDER,
+    ROLE_STATUS_ICON,
+    ROLE_ACTIVITY_DOT,
     make_vector_folder_icon,
 )
 from ui.command_palette import GlobalCommandPalette
@@ -122,6 +124,7 @@ from ui.theme_widgets import (
     AuroraDivider,
     SlidingStackedWidget,
     AnimatedSegmentedBox,
+    ShimmerStatusBanner,
 )
 from ui.orb_radial_menu import (
     InAppVoiceOrbWidget,
@@ -140,14 +143,27 @@ from core.gemini_client import (
     is_ollama_available,
 )
 from core.flow_groups import (
+    CHANNEL_KIND_NOTES,
+    CHANNEL_KIND_POSTS,
+    CHANNEL_KIND_RESOURCES,
+    CHANNEL_KIND_SCHEDULE,
+    DEFAULT_GROUP_PERMISSIONS,
+    GROUP_PRESETS,
     NOTE_STATUS_MAINTENANCE,
     NOTE_STATUS_PUBLISHED,
+    WRITE_POLICY_ADMIN_ONLY,
+    WRITE_POLICY_EVERYONE,
     flow_groups,
+    group_sidebar_state,
     normalize_hex_color,
     normalize_role,
 )
 from PyQt6.QtCore import QUrl
 from PyQt6.QtGui import QDesktopServices
+from ui.group_channel_views import (
+    CreateGroupCategoryDialog,
+    CreateGroupChannelDialog,
+)
 from ui.flownotes_workspace import (
     EditorPane,
     GroupDiscordRail,
@@ -265,6 +281,61 @@ class _GroupMutationWorker(QThread):
             self.failed.emit(self._action_name, self._group_id, str(exc))
 
 
+class _GroupChannelLoadWorker(QThread):
+    """Worker asincrono per caricare dati di un canale FlowGroup (posts, schedule, resources)."""
+
+    loaded = pyqtSignal(int, int, str, str, dict)  # req_id, group_id, channel_id, kind, payload
+    failed = pyqtSignal(int, int, str, str)        # req_id, group_id, channel_id, err_msg
+
+    def __init__(
+        self,
+        request_id: int,
+        group_rec: Dict[str, Any],
+        channel_meta: Dict[str, Any],
+        author_name: str,
+        parent: Optional[QWidget] = None,
+    ):
+        super().__init__(parent)
+        self._req_id = int(request_id)
+        self._group_rec = dict(group_rec or {})
+        self._group_id = int(self._group_rec.get("id") or 0)
+        self._channel_meta = dict(channel_meta or {})
+        self._channel_id = str(self._channel_meta.get("id") or "")
+        self._channel_kind = str(self._channel_meta.get("kind") or CHANNEL_KIND_POSTS)
+        self._author_name = author_name or "Studente"
+
+    def run(self):
+        try:
+            from core.flow_groups import FlowGroupsManager, flow_groups as _fg_singleton
+            mgr = FlowGroupsManager(
+                credentials_path=_fg_singleton.credentials_path,
+                token_path=_fg_singleton.token_path,
+            )
+            manifest = mgr.read_group_manifest(self._group_rec)
+            ch_meta = mgr._find_channel_in_manifest(manifest, self._channel_id) or self._channel_meta
+            kind = str(ch_meta.get("kind") or self._channel_kind)
+            if kind == CHANNEL_KIND_SCHEDULE:
+                items = mgr.list_channel_schedule(self._group_rec, self._channel_id)
+            elif kind == CHANNEL_KIND_RESOURCES:
+                items = mgr.list_channel_resources(self._group_rec, self._channel_id)
+            else:
+                items = mgr.list_channel_posts(self._group_rec, self._channel_id)
+            is_adm = mgr.is_admin(self._group_rec, manifest=manifest, author=self._author_name)
+            can_wr = mgr.can_write_channel(self._group_rec, ch_meta, manifest=manifest, author=self._author_name)
+            ident = mgr._current_author_identity(self._author_name)
+            payload = {
+                "items": items,
+                "is_admin": is_adm,
+                "can_write": can_wr,
+                "author": ident["name"],
+                "permissions": dict(manifest.get("permissions") or DEFAULT_GROUP_PERMISSIONS),
+                "loading": False,
+            }
+            self.loaded.emit(self._req_id, self._group_id, self._channel_id, kind, payload)
+        except Exception as exc:
+            self.failed.emit(self._req_id, self._group_id, self._channel_id, str(exc))
+
+
 class FlowLocalHub(QMainWindow):
     note_added = pyqtSignal()
     flowtime_sync_done = pyqtSignal(bool, str)
@@ -322,6 +393,9 @@ class FlowLocalHub(QMainWindow):
         self._nk_group_load_workers: List[_GroupBoardLoadWorker] = []
         self._nk_group_mutation_workers: List[_GroupMutationWorker] = []
         self._nk_loading_group_ids: set = set()
+        self._nk_channel_data_cache: Dict[Tuple[int, str], Dict[str, Any]] = {}
+        self._nk_channel_load_req_id: int = 0
+        self._nk_channel_load_workers: List[_GroupChannelLoadWorker] = []
 
         self.setWindowTitle("FlowLocal Hub")
         self.resize(1120, 680)
@@ -1080,6 +1154,10 @@ class FlowLocalHub(QMainWindow):
             self.nk_ribbon.set_theme(self._current_theme, p_sync, is_dark=is_dark)
         if hasattr(self, "floating_whis"):
             self.floating_whis.set_theme(self._current_theme, p_sync, is_dark=is_dark)
+        for sb_attr in ("nk_group_shimmer_banner", "nk_ai_shimmer_banner", "fc_shimmer_banner"):
+            sb = getattr(self, sb_attr, None)
+            if sb is not None:
+                sb.set_theme(p_sync, is_dark=is_dark)
         if hasattr(self, "flowtype_subbar") and hasattr(self.flowtype_subbar, "sync_pill_geometry"):
             QTimer.singleShot(0, self.flowtype_subbar.sync_pill_geometry)
         self.setUpdatesEnabled(True)
@@ -1178,6 +1256,10 @@ class FlowLocalHub(QMainWindow):
             self.nk_ribbon.set_theme(self._current_theme, p_sync, is_dark=is_dark)
         if hasattr(self, "floating_whis"):
             self.floating_whis.set_theme(self._current_theme, p_sync, is_dark=is_dark)
+        for sb_attr in ("nk_group_shimmer_banner", "nk_ai_shimmer_banner", "fc_shimmer_banner"):
+            sb = getattr(self, sb_attr, None)
+            if sb is not None:
+                sb.set_theme(p_sync, is_dark=is_dark)
         if hasattr(self, "flowtype_subbar") and hasattr(self.flowtype_subbar, "sync_pill_geometry"):
             QTimer.singleShot(0, self.flowtype_subbar.sync_pill_geometry)
         self.setUpdatesEnabled(True)
@@ -2344,11 +2426,26 @@ class FlowLocalHub(QMainWindow):
         self.nk_tree.addNoteToFavoritesRequested.connect(self._on_nk_add_note_to_favorites)
         self.nk_tree.restoreNoteToFolderRequested.connect(self._on_nk_restore_note_to_folder)
         self.nk_tree.groupNoteMovedToSubjectRequested.connect(self._on_nk_move_group_note_subject)
+        self.nk_tree.createGroupChannelRequested.connect(self._on_nk_create_group_channel_dialog)
+        self.nk_tree.togglePinGroupCategoryRequested.connect(self._on_nk_toggle_pin_group_category)
+        self.nk_tree.renameGroupCategoryRequested.connect(self._on_nk_rename_group_category)
+        self.nk_tree.deleteGroupCategoryRequested.connect(self._on_nk_delete_group_category)
+        self.nk_tree.toggleGroupChannelPolicyRequested.connect(self._on_nk_toggle_group_channel_policy)
+        self.nk_tree.deleteGroupChannelRequested.connect(self._on_nk_delete_group_channel)
+        self.nk_tree.newGroupNoteInSubjectRequested.connect(self._on_nk_new_group_note_in_subject)
+        self.nk_tree.groupCategoryToggled.connect(self._on_nk_group_category_toggled)
         self.nk_tree.nodeLeftClicked.connect(lambda data: self._open_nk_tree_node(data, in_new_tab=False))
         self.nk_tree.nodeMiddleClicked.connect(lambda data: self._open_nk_tree_node(data, in_new_tab=True))
         self.nk_tree.nodeDoubleClicked.connect(lambda data: self._open_nk_tree_node(data, in_new_tab=True))
         self.nk_tree.openInNewTabRequested.connect(lambda data: self._open_nk_tree_node(data, in_new_tab=True))
         self.nk_tree.openInSplitRequested.connect(lambda data: self._open_nk_tree_node(data, in_split=True))
+        self.nk_group_shimmer_banner = ShimmerStatusBanner(
+            theme_key=self._current_theme,
+            palette=self._active_palette(),
+            is_dark=self._active_is_dark(),
+            parent=col1,
+        )
+        col1_layout.addWidget(self.nk_group_shimmer_banner, 0)
         col1_layout.addWidget(self.nk_tree, 1)
 
         # Footer minimale della Sidebar (Importa e Sbobina vivono in Ribbon -> Whis)
@@ -2600,8 +2697,27 @@ class FlowLocalHub(QMainWindow):
             pane.deleteGroupNoteFromBoardRequested.connect(
                 lambda _p, gid, item: self._on_nk_delete_group_note(gid, item)
             )
+            pane.channelRefreshRequested.connect(self._on_nk_channel_refresh)
+            pane.channelCreatePostRequested.connect(self._on_nk_channel_create_post)
+            pane.channelAddCommentRequested.connect(self._on_nk_channel_add_comment)
+            pane.channelTogglePinPostRequested.connect(self._on_nk_channel_toggle_pin_post)
+            pane.channelDeletePostRequested.connect(self._on_nk_channel_delete_post)
+            pane.channelAddScheduleRequested.connect(self._on_nk_channel_add_schedule)
+            pane.channelDeleteScheduleRequested.connect(self._on_nk_channel_delete_schedule)
+            pane.channelImportScheduleToFlowTimeRequested.connect(self._on_nk_channel_import_flowtime)
+            pane.channelAddResourceRequested.connect(self._on_nk_channel_add_resource)
+            pane.channelDeleteResourceRequested.connect(self._on_nk_channel_delete_resource)
+            pane.channelAskWhisRequested.connect(self._on_nk_channel_ask_whis)
             pane.breadcrumb.rootClicked.connect(self._on_nk_breadcrumb_root_clicked)
             pane.breadcrumb.subjectClicked.connect(self._on_nk_breadcrumb_subject_clicked)
+
+        self.nk_ai_shimmer_banner = ShimmerStatusBanner(
+            theme_key=self._current_theme,
+            palette=self._active_palette(),
+            is_dark=self._active_is_dark(),
+            parent=col3,
+        )
+        col3_layout.addWidget(self.nk_ai_shimmer_banner, 0)
 
         self.nk_panes_splitter.addWidget(self.nk_pane_left)
         self.nk_panes_splitter.addWidget(self.nk_pane_right)
@@ -2873,7 +2989,7 @@ class FlowLocalHub(QMainWindow):
             groups = {int(g["id"]): g for g in db.get_flow_groups()}
             g = groups.get(int(active_gid))
             if g is not None:
-                self._active_nk_pane().open_group_board(g)
+                self._open_group_board_in_pane(self._active_nk_pane(), int(active_gid))
                 return
         self._nk_current_filter_folder_id = None
         self._nk_current_filter_subject = None
@@ -2899,7 +3015,7 @@ class FlowLocalHub(QMainWindow):
         """Sincronizza automaticamente gruppo attivo su rail, switcher e sidebar al cambio scheda/pannello."""
         if tab is None or getattr(self, "_restoring_nk_session", False):
             return
-        if tab.workspace_type in ("group", "board") and tab.group_id is not None:
+        if tab.workspace_type in ("group", "board", "channel") and tab.group_id is not None:
             target_gid: Optional[int] = int(tab.group_id)
         else:
             target_gid = None
@@ -2978,7 +3094,9 @@ class FlowLocalHub(QMainWindow):
             )
             self.nk_favorite_btn.blockSignals(False)
         if hasattr(self, "nk_studio_btn"):
-            is_st = bool(tab and tab.is_studio_view) or bool(pane.editor_body.is_studio_view)
+            is_channel_or_board = bool(tab and tab.workspace_type in ("board", "channel"))
+            is_st = False if is_channel_or_board else (bool(tab and tab.is_studio_view) or bool(pane.editor_body.is_studio_view))
+            self.nk_studio_btn.setEnabled(not is_channel_or_board)
             self.nk_studio_btn.blockSignals(True)
             self.nk_studio_btn.setChecked(is_st)
             self.nk_studio_btn.setText(" Modifica" if is_st else " Vista Studio")
@@ -3068,8 +3186,14 @@ class FlowLocalHub(QMainWindow):
         if self._nk_active_workspace_group_id is None:
             self._refresh_notekeeper()
             return
-        self._refresh_notekeeper(auto_fetch=False)
-        self._open_group_board_in_pane(self._active_nk_pane(), self._nk_active_workspace_group_id)
+        gid = self._nk_active_workspace_group_id
+        self._refresh_notekeeper(auto_fetch=True)
+        cached = self._nk_group_board_cache.get(gid)
+        default_ch = self._pick_default_group_channel(cached) if cached else None
+        if default_ch is not None:
+            self._open_group_channel_in_pane(self._active_nk_pane(), gid, default_ch, in_new_tab=False)
+        else:
+            self._open_group_board_in_pane(self._active_nk_pane(), gid)
 
     def _on_nk_join_or_create_group(self):
         dlg = JoinOrCreateGroupDialog(
@@ -3082,7 +3206,19 @@ class FlowLocalHub(QMainWindow):
             gid = int(dlg.result_group["id"])
             self._nk_group_board_cache.pop(gid, None)
             self._nk_active_workspace_group_id = gid
-            self._refresh_notekeeper(auto_fetch=False)
+            self._refresh_notekeeper(auto_fetch=True)
+            fresh_g = self._get_flow_group_by_id(gid)
+            if fresh_g is not None:
+                try:
+                    board_data = flow_groups.get_group_board_data(fresh_g, current_author=self._nk_author_name())
+                    self._nk_group_board_cache[gid] = board_data
+                    self._refresh_group_tree(fresh_g, self._active_palette(), "", board_data=board_data, auto_fetch=False)
+                    default_ch = self._pick_default_group_channel(board_data)
+                    if default_ch is not None:
+                        self._open_group_channel_in_pane(self._active_nk_pane(), gid, default_ch, in_new_tab=False)
+                        return
+                except Exception:
+                    pass
             self._open_group_board_in_pane(self._active_nk_pane(), gid)
 
     def _on_nk_remove_group(self, group_id: int):
@@ -3097,6 +3233,8 @@ class FlowLocalHub(QMainWindow):
             return
         db.delete_flow_group(int(group_id))
         self._nk_group_board_cache.pop(int(group_id), None)
+        for key in [k for k in list(self._nk_channel_data_cache.keys()) if k[0] == int(group_id)]:
+            self._nk_channel_data_cache.pop(key, None)
         if self._nk_active_workspace_group_id == int(group_id):
             self._nk_active_workspace_group_id = None
         self._refresh_notekeeper()
@@ -3109,6 +3247,7 @@ class FlowLocalHub(QMainWindow):
         return {
             "group_id": int(group_rec["id"]),
             "group_name": group_rec.get("group_name") or "Gruppo",
+            "preset": "student",
             "color": group_rec.get("color") or "#6366F1",
             "mode": "local" if lpath else "drive",
             "source": lpath or (group_rec.get("drive_folder_id") or ""),
@@ -3118,6 +3257,8 @@ class FlowLocalHub(QMainWindow):
             "current_user_role": cur_role,
             "is_admin": (cur_role == "admin"),
             "subjects": ["Generale"],
+            "categories": [],
+            "channels": [],
             "notes": [],
             "active_locks": [],
             "updated_at_utc": "",
@@ -3152,6 +3293,8 @@ class FlowLocalHub(QMainWindow):
         worker.loaded.connect(self._on_group_board_async_loaded)
         worker.failed.connect(self._on_group_board_async_failed)
         worker.finished.connect(lambda w=worker, g_id=gid: self._cleanup_group_board_worker(w, g_id))
+        if self._nk_active_workspace_group_id == gid and hasattr(self, "nk_group_shimmer_banner"):
+            self.nk_group_shimmer_banner.start("Sincronizzazione canali del gruppo...")
         worker.start()
 
     def _cleanup_group_board_worker(self, worker: _GroupBoardLoadWorker, group_id: int):
@@ -3175,6 +3318,8 @@ class FlowLocalHub(QMainWindow):
     ):
         gid = int(group_id)
         self._nk_loading_group_ids.discard(gid)
+        if self._nk_active_workspace_group_id == gid and hasattr(self, "nk_group_shimmer_banner"):
+            self.nk_group_shimmer_banner.stop()
         self._nk_group_board_cache[gid] = dict(board_data or {})
 
         fresh_g = self._get_flow_group_by_id(gid)
@@ -3223,6 +3368,8 @@ class FlowLocalHub(QMainWindow):
     ):
         gid = int(group_id)
         self._nk_loading_group_ids.discard(gid)
+        if self._nk_active_workspace_group_id == gid and hasattr(self, "nk_group_shimmer_banner"):
+            self.nk_group_shimmer_banner.stop()
         if self._nk_active_workspace_group_id == gid and gid not in self._nk_group_board_cache:
             if hasattr(self, "nk_tree"):
                 self.nk_tree.blockSignals(True)
@@ -3251,6 +3398,808 @@ class FlowLocalHub(QMainWindow):
         )
         pane.open_tab(ctx, in_new_tab=in_new_tab)
         self._request_group_board_async(g, open_board_pane=pane, in_new_tab=in_new_tab, force=True)
+
+    @staticmethod
+    def _pick_default_group_channel(board_data: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if not isinstance(board_data, dict):
+            return None
+        channels = [c for c in (board_data.get("channels") or []) if isinstance(c, dict) and c.get("kind") != CHANNEL_KIND_NOTES]
+        if not channels:
+            return None
+        for ch in channels:
+            if ch.get("kind") == CHANNEL_KIND_POSTS and (ch.get("name") or "").lower() in ("bacheca", "bacheca-team", "annunci", "aggiornamenti"):
+                return dict(ch)
+        for ch in channels:
+            if ch.get("kind") == CHANNEL_KIND_POSTS:
+                return dict(ch)
+        return dict(channels[0])
+
+    def _open_group_channel_in_pane(
+        self,
+        pane: EditorPane,
+        group_id: int,
+        channel_meta: Dict[str, Any],
+        in_new_tab: bool = False,
+    ):
+        g = self._get_flow_group_by_id(int(group_id))
+        if not g or not isinstance(channel_meta, dict):
+            return
+        gid = int(group_id)
+        cid = str(channel_meta.get("id") or "")
+        kind = str(channel_meta.get("kind") or CHANNEL_KIND_POSTS)
+        cat_name = str(channel_meta.get("category_name") or "")
+        if not cat_name:
+            cached_board = self._nk_group_board_cache.get(gid) or {}
+            cats = {c.get("id"): c.get("name") for c in (cached_board.get("categories") or []) if isinstance(c, dict)}
+            cat_name = str(cats.get(channel_meta.get("category_id"), "") or "")
+
+        cat_id = str(channel_meta.get("category_id") or "")
+        if cat_id:
+            group_sidebar_state.mark_seen(gid, cat_id, channel_id=cid)
+
+        cached_ch = self._nk_channel_data_cache.get((gid, cid))
+        ctx = TabContext(
+            workspace_type="channel",
+            group_id=gid,
+            group_rec=g,
+            title=str(channel_meta.get("name") or "canale"),
+            channel_id=cid,
+            channel_kind=kind,
+            channel_meta=dict(channel_meta),
+            channel_data=dict(cached_ch) if cached_ch is not None else {"loading": True},
+            category_name=cat_name,
+        )
+        pane.open_tab(ctx, in_new_tab=in_new_tab)
+        self._request_group_channel_async(g, channel_meta, force=(cached_ch is None))
+
+    def _request_group_channel_async(
+        self,
+        group_rec: Dict[str, Any],
+        channel_meta: Dict[str, Any],
+        force: bool = True,
+    ):
+        gid = int(group_rec.get("id") or 0)
+        cid = str((channel_meta or {}).get("id") or "")
+        if not gid or not cid:
+            return
+        if not force and (gid, cid) in self._nk_channel_data_cache:
+            return
+        self._nk_channel_load_req_id += 1
+        req_id = self._nk_channel_load_req_id
+        worker = _GroupChannelLoadWorker(
+            req_id,
+            group_rec,
+            channel_meta,
+            self._nk_author_name(),
+            parent=self,
+        )
+        self._nk_channel_load_workers.append(worker)
+        worker.loaded.connect(self._on_group_channel_async_loaded)
+        worker.failed.connect(self._on_group_channel_async_failed)
+        worker.finished.connect(lambda w=worker: self._cleanup_group_channel_worker(w))
+        worker.start()
+
+    def _cleanup_group_channel_worker(self, worker: _GroupChannelLoadWorker):
+        if worker in self._nk_channel_load_workers:
+            self._nk_channel_load_workers.remove(worker)
+        worker.deleteLater()
+
+    def _on_group_channel_async_loaded(
+        self,
+        _req_id: int,
+        group_id: int,
+        channel_id: str,
+        _channel_kind: str,
+        payload: dict,
+    ):
+        gid = int(group_id)
+        data = dict(payload or {})
+        self._nk_channel_data_cache[(gid, channel_id)] = data
+        self._refresh_open_channel_tabs(gid, channel_id, data)
+
+    def _on_group_channel_async_failed(self, _req_id: int, _group_id: int, _channel_id: str, err_msg: str):
+        if hasattr(self, "show_toast"):
+            self.show_toast(f"Errore caricamento canale: {err_msg}", level="warning")
+
+    def _refresh_open_channel_tabs(self, group_id: int, channel_id: str, payload: Dict[str, Any]):
+        gid = int(group_id)
+        for pane in (getattr(self, "nk_pane_left", None), getattr(self, "nk_pane_right", None)):
+            if pane is None:
+                continue
+            for idx, t in enumerate(pane.tabs):
+                if t.workspace_type == "channel" and t.group_id == gid and t.channel_id == channel_id:
+                    t.channel_data = dict(payload)
+                    if idx == pane.current_tab_index:
+                        pane._render_tab(t)
+
+    def _active_channel_context(self, pane: EditorPane) -> Tuple[Optional[TabContext], Optional[Dict[str, Any]]]:
+        tab = pane.active_tab()
+        if tab is None or tab.workspace_type != "channel" or not tab.group_id or not tab.channel_id:
+            return (None, None)
+        g = self._get_flow_group_by_id(int(tab.group_id)) or tab.group_rec
+        return (tab, g)
+
+    def _on_nk_channel_refresh(self, pane: EditorPane):
+        tab, g = self._active_channel_context(pane)
+        if tab and g:
+            self._request_group_channel_async(g, tab.channel_meta or {"id": tab.channel_id, "kind": tab.channel_kind}, force=True)
+
+    def _reload_channel_after_mutation(self, group_id: int, channel_meta: Dict[str, Any]):
+        g = self._get_flow_group_by_id(int(group_id))
+        if g is not None:
+            self._request_group_channel_async(g, channel_meta, force=True)
+
+    def _ensure_channel_cache_dict(self, gid: int, cid: str, tab: TabContext) -> Dict[str, Any]:
+        key = (int(gid), cid)
+        cache = self._nk_channel_data_cache.get(key)
+        if not isinstance(cache, dict):
+            base = tab.channel_data if isinstance(tab.channel_data, dict) else {}
+            cache = {
+                "items": list(base.get("items") or []),
+                "is_admin": bool(base.get("is_admin")),
+                "can_write": bool(base.get("can_write", True)),
+                "author": str(base.get("author") or self._nk_author_name()),
+                "permissions": dict(base.get("permissions") or DEFAULT_GROUP_PERMISSIONS),
+                "loading": False,
+            }
+            self._nk_channel_data_cache[key] = cache
+        return cache
+
+    def _on_nk_channel_create_post(self, pane: EditorPane, title: str, body: str, tag: str):
+        tab, g = self._active_channel_context(pane)
+        if not tab or not g:
+            return
+        gid = int(tab.group_id)
+        cid = tab.channel_id
+        author = self._nk_author_name()
+        temp_id = f"__pending_{int(time.time() * 1000)}_{len(pane.tabs)}"
+        cache = self._ensure_channel_cache_dict(gid, cid, tab)
+        pending_post = {
+            "id": temp_id,
+            "_pending": True,
+            "channel_id": cid,
+            "title": (title or "").strip() or "Post senza titolo",
+            "body": (body or "").strip(),
+            "tag": (tag or "Discussione").strip() or "Discussione",
+            "author_name": author,
+            "author_email": "",
+            "created_at_utc": "",
+            "is_pinned": False,
+            "comments": [],
+        }
+        items = list(cache.get("items") or [])
+        pinned_cnt = sum(1 for it in items if it.get("is_pinned"))
+        items.insert(pinned_cnt, pending_post)
+        cache["items"] = items
+        cache["loading"] = False
+        self._refresh_open_channel_tabs(gid, cid, cache)
+
+        def _on_ok(res):
+            cur_list = list(cache.get("items") or [])
+            replaced = False
+            for idx, it in enumerate(cur_list):
+                if str(it.get("id") or "") == temp_id and isinstance(res, dict):
+                    cur_list[idx] = res
+                    replaced = True
+                    break
+            if not replaced and isinstance(res, dict):
+                cur_list.insert(0, res)
+            cache["items"] = cur_list
+            self._refresh_open_channel_tabs(gid, cid, cache)
+            if hasattr(self, "show_toast"):
+                self.show_toast("Post pubblicato nel canale", level="success")
+
+        def _on_err(err):
+            cache["items"] = [it for it in (cache.get("items") or []) if str(it.get("id") or "") != temp_id]
+            self._refresh_open_channel_tabs(gid, cid, cache)
+            self._re_sync_group_after_error(gid, err, "Bacheca Canale")
+
+        self._run_group_mutation(
+            "create_post",
+            gid,
+            lambda mgr: mgr.create_channel_post(g, cid, title=title, body=body, tag=tag, author=author),
+            on_success=_on_ok,
+            on_error=_on_err,
+        )
+
+    def _on_nk_channel_add_comment(self, pane: EditorPane, post_id: str, body: str):
+        tab, g = self._active_channel_context(pane)
+        if not tab or not g:
+            return
+        gid = int(tab.group_id)
+        cid = tab.channel_id
+        author = self._nk_author_name()
+        temp_cid = f"__pending_cmt_{int(time.time() * 1000)}"
+        cache = self._ensure_channel_cache_dict(gid, cid, tab)
+        pending_cmt = {
+            "id": temp_cid,
+            "post_id": post_id,
+            "channel_id": cid,
+            "_pending": True,
+            "body": (body or "").strip(),
+            "author_name": author,
+            "created_at_utc": "",
+        }
+        for p in cache.get("items") or []:
+            if str(p.get("id") or "") == post_id:
+                p.setdefault("comments", []).append(pending_cmt)
+                break
+        if hasattr(pane, "posts_channel_widget"):
+            pane.posts_channel_widget.mark_post_comments_expanded(post_id)
+        self._refresh_open_channel_tabs(gid, cid, cache)
+
+        def _on_ok(res):
+            for p in cache.get("items") or []:
+                if str(p.get("id") or "") == post_id:
+                    cmts = list(p.get("comments") or [])
+                    for idx, cm in enumerate(cmts):
+                        if str(cm.get("id") or "") == temp_cid and isinstance(res, dict):
+                            cmts[idx] = res
+                            break
+                    p["comments"] = cmts
+                    break
+            self._refresh_open_channel_tabs(gid, cid, cache)
+
+        def _on_err(err):
+            for p in cache.get("items") or []:
+                if str(p.get("id") or "") == post_id:
+                    p["comments"] = [cm for cm in (p.get("comments") or []) if str(cm.get("id") or "") != temp_cid]
+                    break
+            self._refresh_open_channel_tabs(gid, cid, cache)
+            self._re_sync_group_after_error(gid, err, "Commento")
+
+        self._run_group_mutation(
+            "add_comment",
+            gid,
+            lambda mgr: mgr.add_post_comment(g, cid, post_id=post_id, body=body, author=author),
+            on_success=_on_ok,
+            on_error=_on_err,
+        )
+
+    def _on_nk_channel_toggle_pin_post(self, pane: EditorPane, post_id: str):
+        tab, g = self._active_channel_context(pane)
+        if not tab or not g:
+            return
+        gid = int(tab.group_id)
+        cid = tab.channel_id
+        ch_meta = dict(tab.channel_meta or {"id": cid, "kind": CHANNEL_KIND_POSTS})
+        author = self._nk_author_name()
+        self._run_group_mutation(
+            "pin_post",
+            gid,
+            lambda mgr: mgr.toggle_pin_post(g, cid, post_id=post_id, author=author),
+            on_success=lambda _res: self._reload_channel_after_mutation(gid, ch_meta),
+            on_error=lambda err: self._re_sync_group_after_error(gid, err, "Pin Post"),
+        )
+
+    def _on_nk_channel_delete_post(self, pane: EditorPane, post_id: str):
+        tab, g = self._active_channel_context(pane)
+        if not tab or not g:
+            return
+        ans = QMessageBox.question(
+            self,
+            "Elimina Post",
+            "Eliminare questo post e tutti i suoi commenti dal canale?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        gid = int(tab.group_id)
+        cid = tab.channel_id
+        ch_meta = dict(tab.channel_meta or {"id": cid, "kind": CHANNEL_KIND_POSTS})
+        author = self._nk_author_name()
+        self._run_group_mutation(
+            "delete_post",
+            gid,
+            lambda mgr: mgr.delete_channel_post(g, cid, post_id=post_id, author=author),
+            on_success=lambda _res: self._reload_channel_after_mutation(gid, ch_meta),
+            on_error=lambda err: self._re_sync_group_after_error(gid, err, "Elimina Post"),
+        )
+
+    def _on_nk_channel_add_schedule(self, pane: EditorPane, payload: dict):
+        tab, g = self._active_channel_context(pane)
+        if not tab or not g:
+            return
+        gid = int(tab.group_id)
+        cid = tab.channel_id
+        author = self._nk_author_name()
+        temp_id = f"__pending_sched_{int(time.time() * 1000)}"
+        cache = self._ensure_channel_cache_dict(gid, cid, tab)
+        pending_sched = {
+            "id": temp_id,
+            "channel_id": cid,
+            "_pending": True,
+            "title": (payload.get("title") or "Impegno").strip(),
+            "entry_type": payload.get("entry_type", "recurring"),
+            "weekday": int(payload.get("weekday", 0)),
+            "date_str": payload.get("date_str", ""),
+            "start_time": payload.get("start_time", "09:00"),
+            "duration_minutes": int(payload.get("duration_minutes", 60)),
+            "location": payload.get("location", ""),
+            "notes": payload.get("notes", ""),
+            "author_name": author,
+        }
+        items = list(cache.get("items") or [])
+        items.insert(0, pending_sched)
+        cache["items"] = items
+        cache["loading"] = False
+        self._refresh_open_channel_tabs(gid, cid, cache)
+
+        def _on_ok(res):
+            cur_list = list(cache.get("items") or [])
+            replaced = False
+            for idx, it in enumerate(cur_list):
+                if str(it.get("id") or "") == temp_id and isinstance(res, dict):
+                    cur_list[idx] = res
+                    replaced = True
+                    break
+            if not replaced and isinstance(res, dict):
+                cur_list.append(res)
+            cur_list.sort(
+                key=lambda x: (
+                    0 if x.get("entry_type") == "recurring" else 1,
+                    int(x.get("weekday", 0)) if x.get("entry_type") == "recurring" else 99,
+                    str(x.get("date_str") or "9999-99-99"),
+                    str(x.get("start_time") or "09:00"),
+                )
+            )
+            cache["items"] = cur_list
+            self._refresh_open_channel_tabs(gid, cid, cache)
+            if hasattr(self, "show_toast"):
+                self.show_toast("Voce aggiunta a Orari & Scadenze", level="success")
+
+        def _on_err(err):
+            cache["items"] = [it for it in (cache.get("items") or []) if str(it.get("id") or "") != temp_id]
+            self._refresh_open_channel_tabs(gid, cid, cache)
+            self._re_sync_group_after_error(gid, err, "Orari")
+
+        self._run_group_mutation(
+            "add_schedule",
+            gid,
+            lambda mgr: mgr.add_schedule_item(
+                g,
+                cid,
+                title=payload.get("title", ""),
+                entry_type=payload.get("entry_type", "recurring"),
+                weekday=int(payload.get("weekday", 0)),
+                date_str=payload.get("date_str", ""),
+                start_time=payload.get("start_time", "09:00"),
+                duration_minutes=int(payload.get("duration_minutes", 60)),
+                location=payload.get("location", ""),
+                notes=payload.get("notes", ""),
+                author=author,
+            ),
+            on_success=_on_ok,
+            on_error=_on_err,
+        )
+
+    def _on_nk_channel_delete_schedule(self, pane: EditorPane, item_id: str):
+        tab, g = self._active_channel_context(pane)
+        if not tab or not g:
+            return
+        gid = int(tab.group_id)
+        cid = tab.channel_id
+        ch_meta = dict(tab.channel_meta or {"id": cid, "kind": CHANNEL_KIND_SCHEDULE})
+        author = self._nk_author_name()
+        self._run_group_mutation(
+            "delete_schedule",
+            gid,
+            lambda mgr: mgr.delete_schedule_item(g, cid, item_id=item_id, author=author),
+            on_success=lambda _res: self._reload_channel_after_mutation(gid, ch_meta),
+            on_error=lambda err: self._re_sync_group_after_error(gid, err, "Orari"),
+        )
+
+    def _on_nk_channel_import_flowtime(self, pane: EditorPane, items: list):
+        tab, g = self._active_channel_context(pane)
+        if not items or not tab:
+            return
+        from core.calendar_sync import calendar_manager
+        gid = int(tab.group_id or 0)
+        gname = (g or {}).get("group_name") or "Gruppo"
+        gcol = normalize_hex_color((g or {}).get("color"))
+        cached_b = self._nk_group_board_cache.get(gid) or {}
+        preset = cached_b.get("preset") or "student"
+        cat_name = "Studio" if preset == "student" else ("Lavoro" if preset == "work" else "Personale")
+        today = dt_date.today()
+        imported_count = 0
+
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            title = (it.get("title") or "Impegno Gruppo").strip()
+            etype = (it.get("entry_type") or "recurring").strip().lower()
+            start_t = (it.get("start_time") or "09:00").strip()
+            dur = max(15, int(it.get("duration_minutes") or 60))
+            loc = (it.get("location") or "").strip()
+            notes = (it.get("notes") or "").strip()
+            desc = f"[FlowGroup: {gname}] {notes}".strip()
+
+            try:
+                if etype == "recurring":
+                    wd = max(0, min(6, int(it.get("weekday", 0))))
+                    delta = (wd - today.weekday()) % 7
+                    next_d = today + timedelta(days=delta)
+                    calendar_manager.create_event(
+                        summary=title,
+                        date_str=next_d.isoformat(),
+                        start_time_str=start_t,
+                        duration_minutes=dur,
+                        description=desc,
+                        location=loc,
+                        category=cat_name,
+                        subject=gname,
+                        color=gcol,
+                        push_to_google=False,
+                        item_type="event",
+                        recurrence="weekly",
+                    )
+                    imported_count += 1
+                else:
+                    d_str = (it.get("date_str") or today.isoformat()).strip()
+                    calendar_manager.create_event(
+                        summary=title,
+                        date_str=d_str,
+                        start_time_str=start_t,
+                        duration_minutes=dur,
+                        description=desc,
+                        location=loc,
+                        category=cat_name,
+                        subject=gname,
+                        color=gcol,
+                        push_to_google=False,
+                        item_type="event",
+                        recurrence="none",
+                    )
+                    db.add_exam_countdown(
+                        subject_id=None,
+                        exam_title=f"{title} ({gname})",
+                        exam_date=d_str,
+                        cfu=0,
+                    )
+                    imported_count += 1
+            except Exception as exc:
+                logger.warning(f"Errore importazione FlowTime da gruppo: {exc}")
+
+        if hasattr(self, "_refresh_flowtime_page"):
+            self._refresh_flowtime_page()
+        if hasattr(self, "_refresh_exam_countdowns"):
+            self._refresh_exam_countdowns()
+        if hasattr(self, "show_toast"):
+            if imported_count:
+                self.show_toast(f"Importati {imported_count} impegni in FlowTime", level="success")
+            else:
+                self.show_toast("Nessun impegno valido da importare", level="warning")
+
+    def _on_nk_channel_add_resource(self, pane: EditorPane, payload: dict):
+        tab, g = self._active_channel_context(pane)
+        if not tab or not g:
+            return
+        gid = int(tab.group_id)
+        cid = tab.channel_id
+        author = self._nk_author_name()
+        temp_id = f"__pending_res_{int(time.time() * 1000)}"
+        cache = self._ensure_channel_cache_dict(gid, cid, tab)
+        pending_res = {
+            "id": temp_id,
+            "channel_id": cid,
+            "_pending": True,
+            "title": (payload.get("title") or payload.get("url") or "Fonte").strip(),
+            "url": (payload.get("url") or "").strip(),
+            "category": payload.get("category", "Link Web"),
+            "description": payload.get("description", ""),
+            "author_name": author,
+            "created_at_utc": "",
+        }
+        items = list(cache.get("items") or [])
+        items.insert(0, pending_res)
+        cache["items"] = items
+        cache["loading"] = False
+        self._refresh_open_channel_tabs(gid, cid, cache)
+
+        def _on_ok(res):
+            cur_list = list(cache.get("items") or [])
+            replaced = False
+            for idx, it in enumerate(cur_list):
+                if str(it.get("id") or "") == temp_id and isinstance(res, dict):
+                    cur_list[idx] = res
+                    replaced = True
+                    break
+            if not replaced and isinstance(res, dict):
+                cur_list.insert(0, res)
+            cache["items"] = cur_list
+            self._refresh_open_channel_tabs(gid, cid, cache)
+            if hasattr(self, "show_toast"):
+                self.show_toast("Fonte aggiunta al canale", level="success")
+
+        def _on_err(err):
+            cache["items"] = [it for it in (cache.get("items") or []) if str(it.get("id") or "") != temp_id]
+            self._refresh_open_channel_tabs(gid, cid, cache)
+            self._re_sync_group_after_error(gid, err, "Fonti")
+
+        self._run_group_mutation(
+            "add_resource",
+            gid,
+            lambda mgr: mgr.add_resource_item(
+                g,
+                cid,
+                title=payload.get("title", ""),
+                url=payload.get("url", ""),
+                category=payload.get("category", "Link Web"),
+                description=payload.get("description", ""),
+                author=author,
+            ),
+            on_success=_on_ok,
+            on_error=_on_err,
+        )
+
+    def _on_nk_channel_delete_resource(self, pane: EditorPane, item_id: str):
+        tab, g = self._active_channel_context(pane)
+        if not tab or not g:
+            return
+        gid = int(tab.group_id)
+        cid = tab.channel_id
+        ch_meta = dict(tab.channel_meta or {"id": cid, "kind": CHANNEL_KIND_RESOURCES})
+        author = self._nk_author_name()
+        self._run_group_mutation(
+            "delete_resource",
+            gid,
+            lambda mgr: mgr.delete_resource_item(g, cid, item_id=item_id, author=author),
+            on_success=lambda _res: self._reload_channel_after_mutation(gid, ch_meta),
+            on_error=lambda err: self._re_sync_group_after_error(gid, err, "Fonti"),
+        )
+
+    def _on_nk_channel_ask_whis(self, pane: EditorPane, resource_dict: dict):
+        tab, g = self._active_channel_context(pane)
+        gname = (g or {}).get("group_name") or "Gruppo"
+        title = (resource_dict.get("title") or "").strip()
+        url = (resource_dict.get("url") or "").strip()
+        desc = (resource_dict.get("description") or "").strip()
+        prompt = f"Analizza o spiegami questa fonte del gruppo '{gname}': {title}"
+        if url:
+            prompt += f" ({url})"
+        if desc:
+            prompt += f" — {desc}"
+        self._open_floating_whis(prefill=prompt)
+
+    def _on_nk_group_category_toggled(self, group_id: int, category_id: str, is_expanded: bool):
+        sq = self.nk_search_input.text().strip() if hasattr(self, "nk_search_input") else ""
+        if sq:
+            return
+        gid = int(group_id)
+        cached = self._nk_group_board_cache.get(gid) or {}
+        categories = list(cached.get("categories") or [])
+        cat_meta = next((c for c in categories if str(c.get("id")) == category_id), None)
+        is_gen = bool((cat_meta or {}).get("is_general"))
+        if is_expanded:
+            evicted = set(group_sidebar_state.on_category_expanded(gid, category_id, categories))
+            self.nk_tree.blockSignals(True)
+            try:
+                for i in range(self.nk_tree.topLevelItemCount()):
+                    top_it = self.nk_tree.topLevelItem(i)
+                    if top_it is None:
+                        continue
+                    tdata = top_it.data(0, ROLE_NODE_DATA)
+                    if not tdata or tdata[0] != "group_category" or len(tdata) < 3:
+                        continue
+                    t_cid = str((tdata[2] or {}).get("id") or "")
+                    if t_cid == category_id:
+                        top_it.setData(0, ROLE_ACTIVITY_DOT, None)
+                    elif t_cid in evicted:
+                        top_it.setExpanded(False)
+            finally:
+                self.nk_tree.blockSignals(False)
+        else:
+            group_sidebar_state.on_category_collapsed(gid, category_id, is_general=is_gen)
+
+    def _on_nk_create_group_category_dialog(self, group_id: int):
+        g = self._get_flow_group_by_id(int(group_id))
+        if not g:
+            return
+        cached = self._nk_group_board_cache.get(int(group_id)) or {}
+        preset_key = cached.get("preset") or "student"
+        cat_lbl = GROUP_PRESETS.get(preset_key, GROUP_PRESETS["student"]).get("category_label") or "Categoria"
+        dlg = CreateGroupCategoryDialog(category_label=cat_lbl, palette=self._active_palette(), parent=self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        payload = dlg.result_payload()
+        author = self._nk_author_name()
+        gid = int(group_id)
+        if self._nk_active_workspace_group_id == gid and hasattr(self, "nk_group_shimmer_banner"):
+            self.nk_group_shimmer_banner.start(f"Creazione categoria «{payload['name']}»...")
+        self._run_group_mutation(
+            "create_category",
+            gid,
+            lambda mgr: mgr.create_category(g, payload["name"], starter_kinds=payload["starter_kinds"], author=author),
+            on_success=lambda res: (
+                self.nk_group_shimmer_banner.stop() if hasattr(self, "nk_group_shimmer_banner") else None,
+                group_sidebar_state.on_category_expanded(
+                    gid,
+                    str((res or {}).get("category", {}).get("id") or ""),
+                    list((self._nk_group_board_cache.get(gid) or {}).get("categories") or []),
+                ),
+                self._refresh_open_group_tabs_and_boards(gid),
+            ),
+            on_error=lambda err: (
+                self.nk_group_shimmer_banner.stop() if hasattr(self, "nk_group_shimmer_banner") else None,
+                self._re_sync_group_after_error(gid, err, "Nuova Categoria"),
+            ),
+        )
+
+    def _on_nk_create_group_channel_dialog(self, group_id: int, default_category_id: str = ""):
+        g = self._get_flow_group_by_id(int(group_id))
+        if not g:
+            return
+        gid = int(group_id)
+        cached = self._nk_group_board_cache.get(gid) or {}
+        categories = list(cached.get("categories") or [])
+        if not categories:
+            try:
+                mf = flow_groups.read_group_manifest(g)
+                categories = list(mf.get("categories") or [])
+            except Exception:
+                categories = [{"id": "general", "name": "GENERALE", "is_general": True, "order": 0}]
+        is_adm = bool(cached.get("is_admin")) if cached else (normalize_role(g.get("role")) == "admin")
+        dlg = CreateGroupChannelDialog(
+            categories=categories,
+            default_category_id=default_category_id,
+            is_admin=is_adm,
+            palette=self._active_palette(),
+            parent=self,
+        )
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        payload = dlg.result_payload()
+        author = self._nk_author_name()
+        if self._nk_active_workspace_group_id == gid and hasattr(self, "nk_group_shimmer_banner"):
+            self.nk_group_shimmer_banner.start(f"Creazione canale «#{payload['name']}»...")
+        self._run_group_mutation(
+            "create_channel",
+            gid,
+            lambda mgr: mgr.create_channel(
+                g,
+                category_id=payload["category_id"],
+                name=payload["name"],
+                kind=payload["kind"],
+                write_policy=payload["write_policy"],
+                author=author,
+            ),
+            on_success=lambda _res: (
+                self.nk_group_shimmer_banner.stop() if hasattr(self, "nk_group_shimmer_banner") else None,
+                self._refresh_open_group_tabs_and_boards(gid),
+            ),
+            on_error=lambda err: (
+                self.nk_group_shimmer_banner.stop() if hasattr(self, "nk_group_shimmer_banner") else None,
+                self._re_sync_group_after_error(gid, err, "Nuovo Canale"),
+            ),
+        )
+
+    def _on_nk_toggle_pin_group_category(self, group_id: int, category_id: str):
+        group_sidebar_state.toggle_pin_category(int(group_id), category_id)
+        self._refresh_notekeeper(auto_fetch=False)
+
+    def _on_nk_rename_group_category(self, group_id: int, category_id: str):
+        g = self._get_flow_group_by_id(int(group_id))
+        if not g:
+            return
+        new_name, ok = QInputDialog.getText(self, "Rinomina Categoria", "Nuovo nome categoria:")
+        if not ok or not new_name.strip():
+            return
+        author = self._nk_author_name()
+        self._run_group_mutation(
+            "rename_category",
+            int(group_id),
+            lambda mgr: mgr.rename_category(g, category_id, new_name.strip(), author=author),
+            on_success=lambda _res: self._refresh_open_group_tabs_and_boards(int(group_id)),
+            on_error=lambda err: self._re_sync_group_after_error(int(group_id), err, "Rinomina Categoria"),
+        )
+
+    def _on_nk_delete_group_category(self, group_id: int, category_id: str):
+        g = self._get_flow_group_by_id(int(group_id))
+        if not g:
+            return
+        ans = QMessageBox.question(
+            self,
+            "Elimina Categoria",
+            "Rimuovere questa categoria e i suoi canali dalla struttura del gruppo?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        author = self._nk_author_name()
+        self._run_group_mutation(
+            "delete_category",
+            int(group_id),
+            lambda mgr: mgr.delete_category(g, category_id, author=author),
+            on_success=lambda _res: self._refresh_open_group_tabs_and_boards(int(group_id)),
+            on_error=lambda err: self._re_sync_group_after_error(int(group_id), err, "Elimina Categoria"),
+        )
+
+    def _on_nk_toggle_group_channel_policy(self, group_id: int, ch_dict: dict):
+        g = self._get_flow_group_by_id(int(group_id))
+        if not g:
+            return
+        cid = str((ch_dict or {}).get("id") or "")
+        if not cid:
+            return
+        new_pol = WRITE_POLICY_EVERYONE if ch_dict.get("write_policy") == WRITE_POLICY_ADMIN_ONLY else WRITE_POLICY_ADMIN_ONLY
+        author = self._nk_author_name()
+        self._run_group_mutation(
+            "channel_policy",
+            int(group_id),
+            lambda mgr: mgr.update_channel_policy(g, cid, new_pol, author=author),
+            on_success=lambda res: (
+                self._refresh_open_group_tabs_and_boards(int(group_id)),
+                self._reload_channel_after_mutation(int(group_id), res or dict(ch_dict)),
+            ),
+            on_error=lambda err: self._re_sync_group_after_error(int(group_id), err, "Permessi Canale"),
+        )
+
+    def _on_nk_delete_group_channel(self, group_id: int, ch_dict: dict):
+        g = self._get_flow_group_by_id(int(group_id))
+        if not g:
+            return
+        cid = str((ch_dict or {}).get("id") or "")
+        cname = str((ch_dict or {}).get("name") or cid)
+        ans = QMessageBox.question(
+            self,
+            "Elimina Canale",
+            f"Rimuovere il canale '#{cname}' dalla struttura del gruppo?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        author = self._nk_author_name()
+        self._run_group_mutation(
+            "delete_channel",
+            int(group_id),
+            lambda mgr: mgr.delete_channel(g, cid, author=author),
+            on_success=lambda _res: self._refresh_open_group_tabs_and_boards(int(group_id)),
+            on_error=lambda err: self._re_sync_group_after_error(int(group_id), err, "Elimina Canale"),
+        )
+
+    def _on_nk_new_group_note_in_subject(self, group_id: int, subject_name: str):
+        g = self._get_flow_group_by_id(int(group_id))
+        if not g:
+            return
+        gid = int(group_id)
+        title, ok = QInputDialog.getText(self, "Nuova Nota di Gruppo", f"Titolo nota in '{subject_name}':")
+        if not ok or not title.strip():
+            return
+        clean_title = title.strip()
+        author = self._nk_author_name()
+        if self._nk_active_workspace_group_id == gid and hasattr(self, "nk_group_shimmer_banner"):
+            self.nk_group_shimmer_banner.start(f"Creazione nota «{clean_title}»...")
+        cached = self._nk_group_board_cache.get(gid)
+        if isinstance(cached, dict) and self._nk_active_workspace_group_id == gid:
+            notes = list(cached.get("notes") or [])
+            notes.append({
+                "subject": subject_name,
+                "filename": f"{clean_title}.md",
+                "rel_path": f"{subject_name}/{clean_title}.md",
+                "title": f"{clean_title} (creazione...)",
+                "status": NOTE_STATUS_PUBLISHED,
+                "_pending": True,
+            })
+            cached["notes"] = notes
+            sq = self.nk_search_input.text().strip() if hasattr(self, "nk_search_input") else ""
+            self._refresh_group_tree(g, self._active_palette(), sq, board_data=cached, auto_fetch=False)
+
+        self._run_group_mutation(
+            "new_group_note",
+            gid,
+            lambda mgr: mgr.publish_note(g, subject=subject_name, title=clean_title, markdown_content=f"# {clean_title}\n\n", author=author),
+            on_success=lambda _res: (
+                self.nk_group_shimmer_banner.stop() if hasattr(self, "nk_group_shimmer_banner") else None,
+                self._refresh_open_group_tabs_and_boards(gid),
+            ),
+            on_error=lambda err: (
+                self.nk_group_shimmer_banner.stop() if hasattr(self, "nk_group_shimmer_banner") else None,
+                self._re_sync_group_after_error(gid, err, "Nuova Nota Gruppo"),
+            ),
+        )
 
     def _on_nk_refresh_group_board(self, pane: EditorPane):
         tab = pane.active_tab()
@@ -3565,6 +4514,8 @@ class FlowLocalHub(QMainWindow):
             self._load_note_into_nk_editor(int(data[1]), pane=target_pane, in_new_tab=in_new_tab)
         elif kind == "group_board":
             self._open_group_board_in_pane(target_pane, int(data[1]), in_new_tab=in_new_tab)
+        elif kind == "group_channel":
+            self._open_group_channel_in_pane(target_pane, int(data[1]), dict(data[2]), in_new_tab=in_new_tab)
         elif kind == "group_note":
             gid = int(data[1])
             item = data[2]
@@ -3595,6 +4546,8 @@ class FlowLocalHub(QMainWindow):
                 self._load_note_into_nk_editor(cur_tab.note_id, pane=self.nk_pane_right, in_new_tab=True)
             elif cur_tab is not None and cur_tab.workspace_type == "group" and cur_tab.group_rec and cur_tab.group_note_item:
                 self._open_group_note_in_pane(self.nk_pane_right, cur_tab.group_rec, cur_tab.group_note_item, in_new_tab=True)
+            elif cur_tab is not None and cur_tab.workspace_type == "channel" and cur_tab.group_id and cur_tab.channel_meta:
+                self._open_group_channel_in_pane(self.nk_pane_right, cur_tab.group_id, cur_tab.channel_meta, in_new_tab=True)
             else:
                 self.nk_pane_right.open_new_empty_tab(
                     subject=self._nk_current_filter_subject or "Generale",
@@ -3620,6 +4573,8 @@ class FlowLocalHub(QMainWindow):
             self._open_group_note_in_pane(target_pane, tab.group_rec, tab.group_note_item, in_new_tab=True)
         elif tab.workspace_type == "board" and tab.group_id:
             self._open_group_board_in_pane(target_pane, tab.group_id, in_new_tab=True)
+        elif tab.workspace_type == "channel" and tab.group_id and tab.channel_meta:
+            self._open_group_channel_in_pane(target_pane, tab.group_id, tab.channel_meta, in_new_tab=True)
         else:
             target_pane.open_new_empty_tab(profile=self._nk_author_name())
         self._nk_active_pane = None
@@ -4182,8 +5137,15 @@ class FlowLocalHub(QMainWindow):
         if active_gid is not None:
             g = next((x for x in groups if int(x["id"]) == int(active_gid)), None)
             if g is not None:
+                if hasattr(self, "nk_new_sub_btn"):
+                    self.nk_new_sub_btn.setText("+ Categoria / Canale")
+                    self.nk_new_sub_btn.setToolTip("Crea una nuova categoria o canale nel FlowGroup attivo")
                 self._refresh_group_tree(g, p, sq, auto_fetch=auto_fetch)
                 return
+
+        if hasattr(self, "nk_new_sub_btn"):
+            self.nk_new_sub_btn.setText("+ Cartella")
+            self.nk_new_sub_btn.setToolTip("Crea una nuova cartella in FlowNotes")
 
         prof_text = self.nk_profile_combo.currentText().strip() if hasattr(self, "nk_profile_combo") else "Tutti i profili"
         prof_filter = None if prof_text == "Tutti i profili" else prof_text
@@ -4380,19 +5342,18 @@ class FlowLocalHub(QMainWindow):
         board_data: Optional[Dict[str, Any]] = None,
         auto_fetch: bool = True,
     ):
-        """Popola l'albero della sidebar usando la cache del FlowGroup e caricando da rete in background."""
-        from ui.notes_tree import ROLE_STATUS_ICON
+        """Popola l'albero della sidebar stile Discord (Categorie collassabili + Canali tipizzati + Smart Accordion)."""
         gid = int(group_rec["id"])
         self.nk_tree.blockSignals(True)
         self.nk_tree.clear()
 
-        # 1. Voce fissa in cima: Bacheca & Stato Sbobine
-        board_item = QTreeWidgetItem(["Bacheca & Stato Sbobine"])
+        # 1. Voce compatta in cima: Bacheca & Impostazioni Gruppo
+        board_item = QTreeWidgetItem(["Bacheca & Impostazioni"])
         board_item.setData(0, Qt.ItemDataRole.UserRole, ("group_board", gid))
         board_item.setData(0, ROLE_NODE_DATA, ("group_board", gid))
-        board_item.setData(0, ROLE_IS_FOLDER, True)
+        board_item.setData(0, ROLE_IS_FOLDER, False)
         board_item.setData(0, ROLE_LOCKED_FOLDER, True)
-        board_item.setIcon(0, get_icon("board", theme_key=self._current_theme, role="accent", size=16))
+        board_item.setIcon(0, get_icon("board", theme_key=self._current_theme, role="accent", size=15))
         f_top = QFont("Segoe UI", 9)
         f_top.setWeight(QFont.Weight.DemiBold)
         board_item.setFont(0, f_top)
@@ -4402,7 +5363,7 @@ class FlowLocalHub(QMainWindow):
 
         data = board_data if board_data is not None else self._nk_group_board_cache.get(gid)
         if data is None:
-            loading_item = QTreeWidgetItem(["Caricamento note del gruppo..."])
+            loading_item = QTreeWidgetItem(["Caricamento canali del gruppo..."])
             loading_item.setFlags(Qt.ItemFlag.ItemIsEnabled)
             loading_item.setForeground(0, QBrush(QColor(p.get("subtitle") or p["text"])))
             self.nk_tree.addTopLevelItem(loading_item)
@@ -4411,8 +5372,12 @@ class FlowLocalHub(QMainWindow):
                 self._request_group_board_async(group_rec, open_board_pane=None, in_new_tab=False)
             return
 
-        subjects = data.get("subjects") or ["Generale"]
-        notes = data.get("notes") or []
+        categories = list(data.get("categories") or [])
+        channels = list(data.get("channels") or [])
+        subjects = list(data.get("subjects") or ["Generale"])
+        notes = list(data.get("notes") or [])
+        g_color = normalize_hex_color(data.get("color") or group_rec.get("color"))
+
         by_subj: Dict[str, List[Dict[str, Any]]] = {s: [] for s in subjects}
         for n in notes:
             s = n.get("subject") or "Generale"
@@ -4420,56 +5385,172 @@ class FlowLocalHub(QMainWindow):
                 continue
             by_subj.setdefault(s, []).append(n)
 
-        for subj in sorted(by_subj.keys()):
-            s_notes = by_subj[subj]
-            if sq and not s_notes:
+        if not categories:
+            # Fallback sicuro nel caso di payload senza categorie
+            categories = [{"id": "general", "name": "GENERALE", "is_general": True, "order": 0}]
+            channels = [
+                {
+                    "id": f"subj-{s}",
+                    "category_id": "general",
+                    "name": s,
+                    "kind": CHANNEL_KIND_NOTES,
+                    "write_policy": WRITE_POLICY_EVERYONE,
+                    "subject_name": s,
+                }
+                for s in sorted(by_subj.keys())
+            ]
+
+        if not sq:
+            group_sidebar_state.prune_stale_categories(gid, categories)
+
+        channels_by_cat: Dict[str, List[Dict[str, Any]]] = {c["id"]: [] for c in categories if isinstance(c, dict) and c.get("id")}
+        for ch in channels:
+            if not isinstance(ch, dict):
                 continue
-            f_item = QTreeWidgetItem([subj])
-            f_item.setData(0, Qt.ItemDataRole.UserRole, ("group_subject", gid, subj))
-            f_item.setData(0, ROLE_NODE_DATA, ("group_subject", gid, subj))
-            f_item.setData(0, ROLE_IS_FOLDER, True)
-            f_item.setData(0, ROLE_LOCKED_FOLDER, True)
-            f_item.setData(0, ROLE_COUNT, len(s_notes))
-            f_item.setIcon(0, make_vector_folder_icon(p.get("accent", "#6366F1"), 16))
-            f_item.setFont(0, f_top)
-            f_item.setForeground(0, QBrush(QColor(p["title"])))
-            f_item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsDropEnabled)
+            cid = str(ch.get("category_id") or "")
+            if cid in channels_by_cat:
+                channels_by_cat[cid].append(ch)
+            elif categories:
+                channels_by_cat[categories[0]["id"]].append(ch)
 
-            for item in s_notes:
-                leaf = QTreeWidgetItem([(item.get("title") or "Nota")[:32]])
-                leaf.setData(0, Qt.ItemDataRole.UserRole, ("group_note", gid, item))
-                leaf.setData(0, ROLE_NODE_DATA, ("group_note", gid, item))
-                leaf.setData(0, ROLE_IS_FOLDER, False)
-                leaf.setIcon(0, get_icon("file", theme_key=self._current_theme, role="subtitle", size=14))
-                leaf.setForeground(0, QBrush(QColor(p["text"])))
+        f_cat = QFont("Segoe UI", 8)
+        f_cat.setWeight(QFont.Weight.Bold)
+        f_ch = QFont("Segoe UI", 9)
+        f_ch.setWeight(QFont.Weight.Medium)
+        sq_low = sq.lower()
 
-                lock_d = item.get("lock_info")
-                is_maint = (item.get("status") == NOTE_STATUS_MAINTENANCE)
-                if is_maint:
-                    leaf.setData(0, ROLE_STATUS_ICON, get_icon("warning", theme_key=self._current_theme, role="warning", size=14))
-                    m_by = item.get("maintenance_by_name") or ""
-                    leaf.setToolTip(0, f"[In manutenzione{(' · ' + m_by) if m_by else ''}] {item.get('title')} ({subj})")
-                elif lock_d:
-                    auth = lock_d.get("author") or item.get("lock_author") or "Studente"
-                    utc_ts = lock_d.get("locked_at_utc") or ""
-                    if item.get("locked_by_other"):
-                        leaf.setData(0, ROLE_STATUS_ICON, get_icon("lock", theme_key=self._current_theme, role="warning", size=14))
-                        leaf.setToolTip(0, f"Bloccato da {auth} ({utc_ts})")
-                    else:
-                        leaf.setData(0, ROLE_STATUS_ICON, get_icon("edit", theme_key=self._current_theme, role="success", size=14))
-                        leaf.setToolTip(0, f"In modifica da te ({auth} · {utc_ts})")
+        def _make_group_note_leaf(item: Dict[str, Any], subj_label: str) -> QTreeWidgetItem:
+            leaf = QTreeWidgetItem([(item.get("title") or "Nota")[:32]])
+            leaf.setData(0, Qt.ItemDataRole.UserRole, ("group_note", gid, item))
+            leaf.setData(0, ROLE_NODE_DATA, ("group_note", gid, item))
+            leaf.setData(0, ROLE_IS_FOLDER, False)
+            leaf.setIcon(0, get_icon("file", theme_key=self._current_theme, role="subtitle", size=14))
+            leaf.setForeground(0, QBrush(QColor(p["text"])))
+
+            lock_d = item.get("lock_info")
+            is_maint = (item.get("status") == NOTE_STATUS_MAINTENANCE)
+            if is_maint:
+                leaf.setData(0, ROLE_STATUS_ICON, get_icon("warning", theme_key=self._current_theme, role="warning", size=14))
+                m_by = item.get("maintenance_by_name") or ""
+                leaf.setToolTip(0, f"[In manutenzione{(' · ' + m_by) if m_by else ''}] {item.get('title')} ({subj_label})")
+            elif lock_d:
+                auth = lock_d.get("author") or item.get("lock_author") or "Studente"
+                utc_ts = lock_d.get("locked_at_utc") or ""
+                if item.get("locked_by_other"):
+                    leaf.setData(0, ROLE_STATUS_ICON, get_icon("lock", theme_key=self._current_theme, role="warning", size=14))
+                    leaf.setToolTip(0, f"Bloccato da {auth} ({utc_ts})")
                 else:
-                    leaf.setToolTip(0, f"{item.get('title')} ({subj})")
+                    leaf.setData(0, ROLE_STATUS_ICON, get_icon("edit", theme_key=self._current_theme, role="success", size=14))
+                    leaf.setToolTip(0, f"In modifica da te ({auth} · {utc_ts})")
+            else:
+                leaf.setToolTip(0, f"{item.get('title')} ({subj_label})")
 
-                leaf.setFlags(
-                    Qt.ItemFlag.ItemIsEnabled
-                    | Qt.ItemFlag.ItemIsSelectable
-                    | Qt.ItemFlag.ItemIsDragEnabled
-                )
-                f_item.addChild(leaf)
+            leaf.setFlags(
+                Qt.ItemFlag.ItemIsEnabled
+                | Qt.ItemFlag.ItemIsSelectable
+                | Qt.ItemFlag.ItemIsDragEnabled
+            )
+            return leaf
 
-            self.nk_tree.addTopLevelItem(f_item)
-            f_item.setExpanded(True)
+        for cat in categories:
+            cat_id = str(cat.get("id") or "")
+            cat_name = str(cat.get("name") or "SEZIONE")
+            is_gen = bool(cat.get("is_general"))
+            is_pinned = group_sidebar_state.is_pinned(gid, cat_id)
+            cat_channels = channels_by_cat.get(cat_id) or []
+
+            latest_activity_utc = ""
+            child_items: List[QTreeWidgetItem] = []
+
+            for ch in cat_channels:
+                ch_kind = str(ch.get("kind") or CHANNEL_KIND_POSTS)
+                ch_name = str(ch.get("name") or "canale")
+                ch_updated = str(ch.get("updated_at_utc") or "")
+                if ch_updated > latest_activity_utc:
+                    latest_activity_utc = ch_updated
+
+                is_admin_only = (ch.get("write_policy") == WRITE_POLICY_ADMIN_ONLY)
+                ch_payload = dict(ch, category_name=cat_name)
+
+                if ch_kind == CHANNEL_KIND_NOTES:
+                    subj_name = str(ch.get("subject_name") or ch_name or "Generale")
+                    s_notes = list(by_subj.get(subj_name) or [])
+                    for sn in s_notes:
+                        ts_n = str(sn.get("last_edited_at_utc") or sn.get("modified_at") or "")
+                        if ts_n > latest_activity_utc:
+                            latest_activity_utc = ts_n
+                    ch_match = (not sq_low) or (sq_low in ch_name.lower()) or (sq_low in cat_name.lower())
+                    if sq_low and not ch_match and not s_notes:
+                        continue
+                    f_item = QTreeWidgetItem([ch_name])
+                    f_item.setData(0, Qt.ItemDataRole.UserRole, ("group_subject", gid, subj_name, ch_payload))
+                    f_item.setData(0, ROLE_NODE_DATA, ("group_subject", gid, subj_name, ch_payload))
+                    f_item.setData(0, ROLE_IS_FOLDER, True)
+                    f_item.setData(0, ROLE_LOCKED_FOLDER, True)
+                    f_item.setData(0, ROLE_COUNT, len(s_notes))
+                    f_item.setIcon(0, make_vector_folder_icon(g_color, 15))
+                    f_item.setFont(0, f_ch)
+                    f_item.setForeground(0, QBrush(QColor(p["title"])))
+                    f_item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsDropEnabled)
+                    for note_obj in s_notes:
+                        f_item.addChild(_make_group_note_leaf(note_obj, subj_name))
+                    child_items.append(f_item)
+                else:
+                    if sq_low and sq_low not in ch_name.lower() and sq_low not in cat_name.lower():
+                        continue
+                    if ch_kind == CHANNEL_KIND_SCHEDULE:
+                        icon_key = "calendar"
+                    elif ch_kind == CHANNEL_KIND_RESOURCES:
+                        icon_key = "bookmark"
+                    else:
+                        icon_key = "megaphone" if is_admin_only else "hash"
+
+                    ch_item = QTreeWidgetItem([ch_name])
+                    ch_item.setData(0, Qt.ItemDataRole.UserRole, ("group_channel", gid, ch_payload))
+                    ch_item.setData(0, ROLE_NODE_DATA, ("group_channel", gid, ch_payload))
+                    ch_item.setData(0, ROLE_IS_FOLDER, False)
+                    ch_item.setIcon(0, get_icon(icon_key, theme_key=self._current_theme, role="subtitle", size=14))
+                    ch_item.setFont(0, f_ch)
+                    ch_item.setForeground(0, QBrush(QColor(p["text"])))
+                    if is_admin_only:
+                        ch_item.setData(0, ROLE_STATUS_ICON, get_icon("lock", theme_key=self._current_theme, role="muted", size=12))
+                        ch_item.setToolTip(0, f"#{ch_name} (Solo Admin pubblica)")
+                    else:
+                        ch_item.setToolTip(0, f"#{ch_name}")
+                    ch_item.setFlags(
+                        Qt.ItemFlag.ItemIsEnabled
+                        | Qt.ItemFlag.ItemIsSelectable
+                        | Qt.ItemFlag.ItemIsDragEnabled
+                    )
+                    child_items.append(ch_item)
+
+            if sq_low and not child_items:
+                continue
+
+            cat_payload = dict(cat, is_pinned=is_pinned)
+            cat_item = QTreeWidgetItem([cat_name.upper()])
+            cat_item.setData(0, Qt.ItemDataRole.UserRole, ("group_category", gid, cat_payload))
+            cat_item.setData(0, ROLE_NODE_DATA, ("group_category", gid, cat_payload))
+            cat_item.setData(0, ROLE_IS_FOLDER, True)
+            cat_item.setData(0, ROLE_LOCKED_FOLDER, True)
+            cat_item.setFont(0, f_cat)
+            cat_item.setForeground(0, QBrush(QColor(p.get("subtitle") or p["title"])))
+            cat_item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+
+            is_exp = True if sq_low else group_sidebar_state.is_expanded(gid, cat_id, is_gen)
+            if is_pinned:
+                cat_item.setData(0, ROLE_STATUS_ICON, get_icon("pin_fill", theme_key=self._current_theme, role="accent", size=12))
+            elif (not is_exp) and group_sidebar_state.has_unseen_activity(gid, cat_id, latest_activity_utc):
+                cat_item.setData(0, ROLE_ACTIVITY_DOT, g_color)
+
+            for ci in child_items:
+                cat_item.addChild(ci)
+
+            self.nk_tree.addTopLevelItem(cat_item)
+            cat_item.setExpanded(is_exp)
+            for ci in child_items:
+                if bool(ci.data(0, ROLE_IS_FOLDER)):
+                    ci.setExpanded(is_exp)
 
         self.nk_tree.blockSignals(False)
 
@@ -4493,8 +5574,8 @@ class FlowLocalHub(QMainWindow):
         data = current.data(0, Qt.ItemDataRole.UserRole)
         if not data:
             return
-        if data[0] in ("note", "group_board", "group_note", "todos", "graph"):
-            # L'apertura della nota/bacheca/vista To-Do/Grafo avviene su click sinistro rilasciato (nodeLeftClicked),
+        if data[0] in ("note", "group_board", "group_note", "group_channel", "group_category", "group_subject", "todos", "graph"):
+            # L'apertura della nota/bacheca/canale/vista To-Do/Grafo avviene su click sinistro rilasciato (nodeLeftClicked),
             # mai su currentItemChanged, così tasto destro e drag & drop non la aprono per errore.
             return
         if data[0] in ("all", "recent"):
@@ -4826,7 +5907,7 @@ class FlowLocalHub(QMainWindow):
             tab = src_pane.tabs[idx]
             if idx == src_pane.current_tab_index:
                 src_pane._capture_current_tab_state()
-            if tab.workspace_type == "board":
+            if tab.workspace_type in ("board", "channel"):
                 return
             if tab.workspace_type == "local":
                 src_kind = "local"
@@ -5739,12 +6820,16 @@ class FlowLocalHub(QMainWindow):
             return
         self._save_nk_snapshot_now("Prima di raffinamento AI")
         self._set_nk_autosave_badge(saved=False, custom_text="✨ Riassunto AI in corso...")
+        if hasattr(self, "nk_ai_shimmer_banner"):
+            self.nk_ai_shimmer_banner.start("Generazione riassunto AI in corso...")
         self._summarize_thread = _SummarizeNoteThread(text)
         self._summarize_thread.finished.connect(self._on_nk_summarize_finished)
         self._summarize_thread.error.connect(self._on_nk_summarize_error)
         self._summarize_thread.start()
 
     def _on_nk_summarize_finished(self, summary: str):
+        if hasattr(self, "nk_ai_shimmer_banner"):
+            self.nk_ai_shimmer_banner.stop()
         quoted_lines = "\n".join(f"> {line}" if line.strip() else ">" for line in summary.splitlines())
         box = f"\n\n> 📌 **Riassunto AI**\n>\n{quoted_lines}\n"
         cur_md = self.nk_editor_body.get_markdown_text().rstrip()
@@ -5752,6 +6837,8 @@ class FlowLocalHub(QMainWindow):
         self._on_nk_editor_modified()
 
     def _on_nk_summarize_error(self, err: str):
+        if hasattr(self, "nk_ai_shimmer_banner"):
+            self.nk_ai_shimmer_banner.stop()
         self._set_nk_autosave_badge(saved=True)
         QMessageBox.warning(self, "Errore Riassunto AI", f"Impossibile generare il riassunto con Qwen 3.5:\n{err}")
 
@@ -6018,16 +7105,37 @@ class FlowLocalHub(QMainWindow):
     def _on_nk_new_subject_clicked(self):
         active_gid = getattr(self, "_nk_active_workspace_group_id", None)
         if active_gid is not None:
-            groups = {int(g["id"]): g for g in db.get_flow_groups()}
-            g = groups.get(int(active_gid))
+            gid = int(active_gid)
+            g = self._get_flow_group_by_id(gid)
             if g is not None:
-                name, ok = QInputDialog.getText(self, "Nuova Cartella Gruppo", "Nome cartella:")
-                if ok and name.strip():
-                    try:
-                        flow_groups.create_group_subject(g, name.strip())
-                        self._refresh_notekeeper()
-                    except Exception as exc:
-                        QMessageBox.warning(self, "FlowGroups", str(exc))
+                cached = self._nk_group_board_cache.get(gid) or {}
+                preset_key = cached.get("preset") or "student"
+                cat_lbl = GROUP_PRESETS.get(preset_key, GROUP_PRESETS["student"]).get("category_label") or "Categoria"
+                menu = QMenu(self)
+                act_cat = menu.addAction(
+                    get_icon("folder_plus", theme_key=self._current_theme, role="accent", size=14),
+                    f"Nuova {cat_lbl}...",
+                )
+                act_ch = menu.addAction(
+                    get_icon("hash", theme_key=self._current_theme, role="accent", size=14),
+                    "Nuovo Canale in categoria...",
+                )
+                menu.addSeparator()
+                act_board = menu.addAction(
+                    get_icon("board", theme_key=self._current_theme, role="subtitle", size=14),
+                    "Bacheca & Impostazioni Gruppo",
+                )
+                chosen = menu.exec(
+                    self.nk_new_sub_btn.mapToGlobal(QPoint(0, -10))
+                    if hasattr(self, "nk_new_sub_btn")
+                    else QCursor.pos()
+                )
+                if chosen == act_cat:
+                    self._on_nk_create_group_category_dialog(gid)
+                elif chosen == act_ch:
+                    self._on_nk_create_group_channel_dialog(gid)
+                elif chosen == act_board:
+                    self._open_group_board_in_pane(self._active_nk_pane(), gid, in_new_tab=True)
                 return
 
         from ui.notes_tree import FOLDER_PALETTE, make_vector_folder_icon
@@ -6124,6 +7232,14 @@ class FlowLocalHub(QMainWindow):
         toolbar.addWidget(self.fc_due_only_btn)
 
         layout.addLayout(toolbar)
+
+        self.fc_shimmer_banner = ShimmerStatusBanner(
+            theme_key=self._current_theme,
+            palette=self._active_palette(),
+            is_dark=self._active_is_dark(),
+            parent=page,
+        )
+        layout.addWidget(self.fc_shimmer_banner, 0)
 
         self.fc_list = ScrollList("Nessuna flashcard d'esame presente. Creala da un appunto cliccando '🧠 Flashcard'.")
         layout.addWidget(self.fc_list, 1)
@@ -6731,6 +7847,8 @@ class FlowLocalHub(QMainWindow):
         self.sbobina_progress_bar.setValue(0)
         self.sbobina_cancel_btn.setEnabled(True)
         self.sbobina_progress_box.show()
+        if hasattr(self, "nk_ai_shimmer_banner"):
+            self.nk_ai_shimmer_banner.start(f"Trascrizione audio in corso: {os.path.basename(file_path)}...")
 
         self._transcribe_thread = AudioTranscribeThread(
             file_path=file_path,
@@ -6944,6 +8062,8 @@ class FlowLocalHub(QMainWindow):
 
     def _on_sbobina_progress(self, msg: str, percent: int = -1):
         self.sbobina_status_label.setText(msg)
+        if hasattr(self, "nk_ai_shimmer_banner") and self.nk_ai_shimmer_banner.isVisible():
+            self.nk_ai_shimmer_banner.update_message(msg)
         if percent >= 0:
             self.sbobina_progress_bar.setValue(percent)
             if getattr(self, "sbobina_btn", None) is not None:
@@ -7141,6 +8261,8 @@ class FlowLocalHub(QMainWindow):
 
     def _on_sbobina_cancelled(self):
         self.sbobina_progress_box.hide()
+        if hasattr(self, "nk_ai_shimmer_banner"):
+            self.nk_ai_shimmer_banner.stop()
         if getattr(self, "sbobina_btn", None) is not None:
             self.sbobina_btn.setEnabled(True)
             self.sbobina_btn.setText("🎙️ Sbobina File Audio")
@@ -7152,6 +8274,8 @@ class FlowLocalHub(QMainWindow):
 
     def _on_sbobina_finished(self, markdown: str, file_name: str, source_path: str = "", sync_data=None):
         self.sbobina_progress_box.hide()
+        if hasattr(self, "nk_ai_shimmer_banner"):
+            self.nk_ai_shimmer_banner.stop()
         if getattr(self, "sbobina_btn", None) is not None:
             self.sbobina_btn.setEnabled(True)
             self.sbobina_btn.setText("🎙️ Sbobina")
@@ -7190,6 +8314,8 @@ class FlowLocalHub(QMainWindow):
 
     def _on_sbobina_error(self, err_msg: str):
         self.sbobina_progress_box.hide()
+        if hasattr(self, "nk_ai_shimmer_banner"):
+            self.nk_ai_shimmer_banner.stop()
         if getattr(self, "sbobina_btn", None) is not None:
             self.sbobina_btn.setEnabled(True)
             self.sbobina_btn.setText("🎙️ Sbobina File Audio")
@@ -7228,6 +8354,8 @@ class FlowLocalHub(QMainWindow):
         self.sbobina_progress_bar.setValue(0)
         self.sbobina_cancel_btn.setEnabled(True)
         self.sbobina_progress_box.show()
+        if hasattr(self, "nk_ai_shimmer_banner"):
+            self.nk_ai_shimmer_banner.start(f"Importazione documento in corso: {file_name}...")
         if hasattr(self, "import_slide_btn"):
             self.import_slide_btn.setEnabled(False)
 
@@ -7244,11 +8372,15 @@ class FlowLocalHub(QMainWindow):
 
     def _on_import_slide_progress(self, msg: str, percent: int):
         self.sbobina_status_label.setText(msg)
+        if hasattr(self, "nk_ai_shimmer_banner") and self.nk_ai_shimmer_banner.isVisible():
+            self.nk_ai_shimmer_banner.update_message(msg)
         if percent >= 0:
             self.sbobina_progress_bar.setValue(percent)
 
     def _on_import_slide_finished(self, result: dict):
         self.sbobina_progress_box.hide()
+        if hasattr(self, "nk_ai_shimmer_banner"):
+            self.nk_ai_shimmer_banner.stop()
         if hasattr(self, "import_slide_btn"):
             self.import_slide_btn.setEnabled(True)
 
@@ -7272,6 +8404,8 @@ class FlowLocalHub(QMainWindow):
 
     def _on_import_slide_error(self, err_msg: str):
         self.sbobina_progress_box.hide()
+        if hasattr(self, "nk_ai_shimmer_banner"):
+            self.nk_ai_shimmer_banner.stop()
         if hasattr(self, "import_slide_btn"):
             self.import_slide_btn.setEnabled(True)
         QMessageBox.critical(
@@ -7280,7 +8414,7 @@ class FlowLocalHub(QMainWindow):
             f"Si è verificato un errore durante l'importazione del documento:\n\n{err_msg}"
         )
 
-    def _extract_flashcards_clicked(self, note_dict: Dict, btn: QPushButton):
+    def _extract_flashcards_clicked(self, note_dict: Dict, btn: Optional[QPushButton]):
         content = note_dict.get("content_markdown") or ""
         title = note_dict.get("title") or "Sbobina"
         note_id = note_dict.get("id")
@@ -7288,27 +8422,44 @@ class FlowLocalHub(QMainWindow):
             QMessageBox.warning(self, "Nota vuota", "La nota non contiene testo sufficiente per estrarre flashcard.")
             return
 
-        btn.setEnabled(False)
-        btn.setText("⏳ Estrazione...")
+        if btn is not None:
+            btn.setEnabled(False)
+            btn.setText("⏳ Estrazione...")
+        if hasattr(self, "nk_ai_shimmer_banner"):
+            self.nk_ai_shimmer_banner.start(f"Generazione flashcard AI da «{title}»...")
+        if hasattr(self, "fc_shimmer_banner"):
+            self.fc_shimmer_banner.start(f"Estrazione nuove flashcard da «{title}»...")
 
         self._flashcard_thread = ExtractFlashcardsThread(note_id, content, title)
         self._flashcard_thread.finished.connect(lambda count, t, b=btn: self._on_flashcards_finished(count, t, b))
         self._flashcard_thread.error.connect(lambda err, b=btn: self._on_flashcards_error(err, b))
         self._flashcard_thread.start()
 
-    def _on_flashcards_finished(self, count: int, note_title: str, btn: QPushButton):
-        btn.setEnabled(True)
-        btn.setText("🧠 Flashcard")
+    def _on_flashcards_finished(self, count: int, note_title: str, btn: Optional[QPushButton]):
+        if hasattr(self, "nk_ai_shimmer_banner"):
+            self.nk_ai_shimmer_banner.stop()
+        if hasattr(self, "fc_shimmer_banner"):
+            self.fc_shimmer_banner.stop()
+        if btn is not None:
+            btn.setEnabled(True)
+            btn.setText("🧠 Flashcard")
         self._refresh_notes()
+        if hasattr(self, "_refresh_flashcards_page"):
+            self._refresh_flashcards_page()
         QMessageBox.information(
             self,
             "Flashcard Generate",
             f"Sono state create ed estratte con successo {count} flashcard d'esame nel tuo database per '{note_title}'!"
         )
 
-    def _on_flashcards_error(self, err_msg: str, btn: QPushButton):
-        btn.setEnabled(True)
-        btn.setText("🧠 Flashcard")
+    def _on_flashcards_error(self, err_msg: str, btn: Optional[QPushButton]):
+        if hasattr(self, "nk_ai_shimmer_banner"):
+            self.nk_ai_shimmer_banner.stop()
+        if hasattr(self, "fc_shimmer_banner"):
+            self.fc_shimmer_banner.stop()
+        if btn is not None:
+            btn.setEnabled(True)
+            btn.setText("🧠 Flashcard")
         QMessageBox.warning(
             self,
             "Errore Flashcard",

@@ -29,6 +29,7 @@ from PyQt6.QtWidgets import (
 
 from core.whis_agent import WhisAgent, WhisStreamWorker
 from ui.icons import get_icon
+from ui.theme_widgets import ShimmerSkeletonWidget
 
 
 def _parse_color_safe(raw: str, fallback: str) -> QColor:
@@ -131,11 +132,22 @@ class _WhisMessageBubble(QFrame):
         card_lay.setContentsMargins(10, 8, 10, 8)
         card_lay.setSpacing(6)
 
+        self.thinking_skeleton = ShimmerSkeletonWidget(
+            variant="bubble",
+            is_dark=is_dark,
+            accent_hex=self._accent_hex,
+            parent=self.card,
+        )
+        card_lay.addWidget(self.thinking_skeleton)
+
         self.body_lbl = QLabel(self._text, self.card)
         self.body_lbl.setWordWrap(True)
         self.body_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.body_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         card_lay.addWidget(self.body_lbl)
+        show_thinking = (role == "assistant" and not self._text and not self._finalized)
+        self.thinking_skeleton.setVisible(show_thinking)
+        self.body_lbl.setVisible(not show_thinking)
 
         self.actions_bar = QWidget(self.card)
         act_lay = QHBoxLayout(self.actions_bar)
@@ -183,11 +195,16 @@ class _WhisMessageBubble(QFrame):
     def append_chunk(self, delta: str):
         if not delta:
             return
+        if self.thinking_skeleton.isVisible():
+            self.thinking_skeleton.setVisible(False)
+            self.body_lbl.setVisible(True)
         self._text += delta
         self.body_lbl.setText(self._text)
 
     def set_error(self, err_text: str):
         self._finalized = True
+        self.thinking_skeleton.setVisible(False)
+        self.body_lbl.setVisible(True)
         self._text = err_text or "Errore durante la richiesta."
         self.body_lbl.setText(self._text)
         self.model_lbl.setText("Errore")
@@ -198,6 +215,8 @@ class _WhisMessageBubble(QFrame):
 
     def finalize(self, full_text: str, model_name: str = ""):
         self._finalized = True
+        self.thinking_skeleton.setVisible(False)
+        self.body_lbl.setVisible(True)
         if full_text:
             self._text = full_text
         self.body_lbl.setText(self._text if self._text else "...")
@@ -230,6 +249,8 @@ class _WhisMessageBubble(QFrame):
     def apply_theme(self, is_dark: bool, accent_hex: str):
         self._is_dark = is_dark
         self._accent_hex = accent_hex or "#38BDF8"
+        if hasattr(self, "thinking_skeleton"):
+            self.thinking_skeleton.set_theme(is_dark, self._accent_hex)
         acc = QColor(self._accent_hex)
         if not acc.isValid():
             acc = QColor("#38BDF8")

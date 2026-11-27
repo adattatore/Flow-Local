@@ -55,8 +55,13 @@ from PyQt6.QtWidgets import (
 )
 
 from core.flow_groups import (
+    CHANNEL_KIND_POSTS,
+    CHANNEL_KIND_RESOURCES,
+    CHANNEL_KIND_SCHEDULE,
     DEFAULT_GROUP_COLOR,
+    DEFAULT_GROUP_PRESET,
     GROUP_COLOR_PALETTE,
+    GROUP_PRESETS,
     NOTE_STATUS_MAINTENANCE,
     NOTE_STATUS_PUBLISHED,
     flow_groups,
@@ -65,10 +70,17 @@ from core.flow_groups import (
 )
 from database.db_manager import db
 from ui.audio_sync_bar import AudioSyncBar
+from ui.group_channel_views import (
+    GroupPostsChannelWidget,
+    GroupResourcesChannelWidget,
+    GroupScheduleChannelWidget,
+)
 from ui.live_record_bar import LiveRecordBar
 from ui.sbobina_timeline import SbobinaTimelineWidget
 from ui.icons import get_icon, resolve_icon_color
 from ui.scientific_editor import DictationGhostLineEdit, ScientificNoteEditor
+from ui.theme_widgets import SkeletonFeedPlaceholder
+from ui.themes import _is_dark_theme
 
 
 def _group_color(group_rec: Optional[Dict[str, Any]], default: str = DEFAULT_GROUP_COLOR) -> str:
@@ -122,7 +134,7 @@ class TabContext:
     """Stato completo di una singola scheda aperta in FlowNotes."""
 
     tab_id: str = field(default_factory=lambda: uuid.uuid4().hex[:10])
-    workspace_type: str = "local"  # 'local' | 'group' | 'board'
+    workspace_type: str = "local"  # 'local' | 'group' | 'board' | 'channel'
     group_id: Optional[int] = None
     group_rec: Optional[Dict[str, Any]] = None
     note_id: Optional[int] = None
@@ -133,6 +145,11 @@ class TabContext:
     title: str = "Nuova nota"
     rel_path: str = ""
     group_note_item: Optional[Dict[str, Any]] = None
+    channel_id: str = ""
+    channel_kind: str = ""
+    channel_meta: Optional[Dict[str, Any]] = None
+    channel_data: Optional[Dict[str, Any]] = None
+    category_name: str = ""
     content_markdown: str = ""
     is_dirty: bool = False
     is_locked_by_me: bool = False
@@ -155,12 +172,14 @@ class TabContext:
 
     def display_title(self, max_len: int = 24) -> str:
         base = (self.title or "Nuova nota").strip()
+        if self.workspace_type == "channel":
+            base = f"#{base.lstrip('#')}"
         if len(base) > max_len:
             base = base[: max_len - 1].rstrip() + "…"
         if self.is_trashed:
             return f"[CESTINO] {base}"
         dirty_mark = " *" if self.is_dirty else ""
-        if self.workspace_type in ("group", "board") and self.group_rec:
+        if self.workspace_type in ("group", "board", "channel") and self.group_rec:
             gname = (self.group_rec.get("group_name") or "GRP").strip()
             badge = gname[:8].upper() if len(gname) > 8 else gname.upper()
             return f"[{badge}] {base}{dirty_mark}"
@@ -171,6 +190,8 @@ class TabContext:
             return ("local", int(self.note_id))
         if self.workspace_type == "group" and self.group_id is not None and self.rel_path:
             return ("group", int(self.group_id), self.rel_path)
+        if self.workspace_type == "channel" and self.group_id is not None and self.channel_id:
+            return ("channel", int(self.group_id), self.channel_id)
         if self.workspace_type == "board" and self.group_id is not None:
             return ("board", int(self.group_id))
         return ("tab", self.tab_id)
@@ -193,7 +214,7 @@ class JoinOrCreateGroupDialog(QDialog):
         self.result_group: Optional[Dict[str, Any]] = None
 
         self.setWindowTitle("FlowGroups — Crea o Unisciti a un Gruppo")
-        self.resize(520, 340)
+        self.resize(540, 445)
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
 
         root = QVBoxLayout(self)
@@ -274,6 +295,21 @@ class JoinOrCreateGroupDialog(QDialog):
         self.new_name_input.setMinimumHeight(36)
         self.new_name_input.setPlaceholderText("Es. Corso Robotica 2026")
         l_new.addWidget(self.new_name_input)
+        l_new.addWidget(QLabel("Impronta / Preset del Gruppo:"))
+        self.new_preset_combo = QComboBox()
+        self.new_preset_combo.setMinimumHeight(36)
+        for p_key in ("student", "work", "free"):
+            cfg = GROUP_PRESETS[p_key]
+            self.new_preset_combo.addItem(cfg["label"], p_key)
+        self.new_preset_combo.currentIndexChanged.connect(self._update_preset_preview)
+        l_new.addWidget(self.new_preset_combo)
+
+        self.new_preset_preview = QLabel("")
+        self.new_preset_preview.setObjectName("Muted")
+        self.new_preset_preview.setWordWrap(True)
+        l_new.addWidget(self.new_preset_preview)
+        self._update_preset_preview()
+
         l_new.addWidget(QLabel("Colore identificativo gruppo:"))
         self._selected_color = GROUP_COLOR_PALETTE[0]
         self._color_swatch_btns: List[tuple[str, QPushButton]] = []
@@ -314,6 +350,12 @@ class JoinOrCreateGroupDialog(QDialog):
         btn_cancel.clicked.connect(self.reject)
         foot.addWidget(btn_cancel)
         root.addLayout(foot)
+
+    def _update_preset_preview(self):
+        p_key = str(self.new_preset_combo.currentData() or DEFAULT_GROUP_PRESET)
+        cfg = GROUP_PRESETS.get(p_key, GROUP_PRESETS[DEFAULT_GROUP_PRESET])
+        ch_preview = ", ".join(f"#{name}" for name, _k, _p in cfg.get("general_channels", []))
+        self.new_preset_preview.setText(f"{cfg['subtitle']} · Canali base: {ch_preview}")
 
     def _select_group_color(self, color_hex: str):
         self._selected_color = normalize_hex_color(color_hex)
@@ -372,6 +414,7 @@ class JoinOrCreateGroupDialog(QDialog):
             if not local_dir:
                 return
         try:
+            preset_key = str(self.new_preset_combo.currentData() or DEFAULT_GROUP_PRESET)
             self.result_group = flow_groups.create_group(
                 group_name=name,
                 subjects=[self.default_subject, "Generale"],
@@ -379,6 +422,7 @@ class JoinOrCreateGroupDialog(QDialog):
                 local_fallback_path=local_dir,
                 share_link=True,
                 color=self._selected_color,
+                preset=preset_key,
             )
             if self.result_group.get("share_link"):
                 from PyQt6.QtWidgets import QApplication
@@ -1521,9 +1565,9 @@ class Win11TabBar(QWidget):
             self.tab_bar.removeTab(0)
 
         for i, tab in enumerate(tabs):
-            if tab.workspace_type in ("group", "board"):
+            if tab.workspace_type in ("group", "board", "channel"):
                 gcol = _group_color(tab.group_rec)
-                ic = _make_color_dot_icon(gcol, size=12, ring=(tab.workspace_type == "board"))
+                ic = _make_color_dot_icon(gcol, size=12, ring=(tab.workspace_type in ("board", "channel")))
                 gname = (tab.group_rec or {}).get("group_name") or "Gruppo"
                 tip = f"{tab.title} — Gruppo: {gname}"
             else:
@@ -1813,7 +1857,7 @@ class BreadcrumbBar(QWidget):
 
     def _open_status_switch_menu(self):
         tab = self._current_tab
-        if tab is None or tab.workspace_type == "board" or tab.is_trashed:
+        if tab is None or tab.workspace_type in ("board", "channel") or tab.is_trashed:
             return
         p = self._palette
         bg = p.get("combo_popup_bg") or p.get("dialog_bg") or p.get("card_bg") or "#1E293B"
@@ -1946,6 +1990,31 @@ class BreadcrumbBar(QWidget):
             self.subj_btn.setVisible(False)
             self.sep_2.setVisible(False)
             self.path_lbl.setText("Bacheca & Stato Sbobine")
+            self.lock_pill.setVisible(False)
+            self.status_switch_btn.setVisible(False)
+            self.btn_acquire_lock.setVisible(False)
+            self.btn_publish_group.setVisible(False)
+            self.btn_copy_local.setVisible(False)
+            self.btn_publish_local.setVisible(False)
+            return
+
+        if tab.workspace_type == "channel":
+            gname = (tab.group_rec or {}).get("group_name") or "Gruppo"
+            gcol = _group_color(tab.group_rec)
+            self.root_btn.setStyleSheet(
+                f"QPushButton {{ background-color: {_hex_to_rgba(gcol, 0.16)}; "
+                f"border: 1px solid {_hex_to_rgba(gcol, 0.45)}; color: {gcol}; "
+                "font-size: 11.5px; font-weight: 700; padding: 2px 8px; border-radius: 6px; }"
+                f"QPushButton:hover {{ background-color: {_hex_to_rgba(gcol, 0.25)}; }}"
+            )
+            self.root_btn.setText(gname)
+            self.sep_1.setVisible(True)
+            cat_lbl = (tab.category_name or "").strip()
+            self.subj_btn.setText(cat_lbl)
+            self.subj_btn.setVisible(bool(cat_lbl))
+            self.sep_2.setVisible(bool(cat_lbl))
+            ch_title = (tab.title or "canale").lstrip("#")
+            self.path_lbl.setText(f"#{ch_title}")
             self.lock_pill.setVisible(False)
             self.status_switch_btn.setVisible(False)
             self.btn_acquire_lock.setVisible(False)
@@ -2337,15 +2406,23 @@ class GroupBoardWidget(QWidget):
         self.scroll_vbox.addWidget(sec_notes)
 
         if not notes:
-            empty_msg = (
-                "Caricamento bacheca e note del gruppo in corso..."
-                if board_data.get("is_loading")
-                else "Nessuna nota ancora pubblicata in questo gruppo. Seleziona una nota locale e clicca 'Pubblica in un Gruppo...'."
-            )
-            empty = QLabel(empty_msg)
-            empty.setObjectName("Muted")
-            empty.setWordWrap(True)
-            self.scroll_vbox.addWidget(empty)
+            if board_data.get("is_loading"):
+                sk = SkeletonFeedPlaceholder(
+                    count=3,
+                    variant="row",
+                    message="Sincronizzazione bacheca e note del gruppo...",
+                    is_dark=_is_dark_theme(self._theme_key),
+                    accent_hex=gcol,
+                )
+                sk.set_theme(_is_dark_theme(self._theme_key), gcol, sub_col)
+                self.scroll_vbox.addWidget(sk)
+            else:
+                empty = QLabel(
+                    "Nessuna nota ancora pubblicata in questo gruppo. Seleziona una nota locale e clicca 'Pubblica in un Gruppo...'."
+                )
+                empty.setObjectName("Muted")
+                empty.setWordWrap(True)
+                self.scroll_vbox.addWidget(empty)
         else:
             for item in notes:
                 card = QFrame()
@@ -2494,6 +2571,17 @@ class EditorPane(QWidget):
     publishLocalToSpecificGroupRequested = pyqtSignal(object, int)
     deleteNoteFromSwitchRequested = pyqtSignal(object)
     deleteGroupNoteFromBoardRequested = pyqtSignal(object, int, dict)
+    channelRefreshRequested = pyqtSignal(object)                          # pane
+    channelCreatePostRequested = pyqtSignal(object, str, str, str)        # pane, title, body, tag
+    channelAddCommentRequested = pyqtSignal(object, str, str)             # pane, post_id, body
+    channelTogglePinPostRequested = pyqtSignal(object, str)               # pane, post_id
+    channelDeletePostRequested = pyqtSignal(object, str)                  # pane, post_id
+    channelAddScheduleRequested = pyqtSignal(object, dict)                # pane, payload
+    channelDeleteScheduleRequested = pyqtSignal(object, str)              # pane, item_id
+    channelImportScheduleToFlowTimeRequested = pyqtSignal(object, list)   # pane, items_list
+    channelAddResourceRequested = pyqtSignal(object, dict)                # pane, payload
+    channelDeleteResourceRequested = pyqtSignal(object, str)              # pane, item_id
+    channelAskWhisRequested = pyqtSignal(object, dict)                    # pane, resource_dict
 
     def __init__(
         self,
@@ -2812,6 +2900,58 @@ class EditorPane(QWidget):
         )
         self.stack.addWidget(self.board_widget)
 
+        # Pagine 2, 3, 4: Viste Canali Tipizzati (Bacheca Post, Orari & Scadenze, Fonti & Link)
+        self.posts_channel_widget = GroupPostsChannelWidget(
+            theme_key=theme_key, is_dark=is_dark, palette=self._palette, parent=self
+        )
+        self.posts_channel_widget.refreshRequested.connect(lambda: self.channelRefreshRequested.emit(self))
+        self.posts_channel_widget.createPostRequested.connect(
+            lambda title, body, tag: self.channelCreatePostRequested.emit(self, title, body, tag)
+        )
+        self.posts_channel_widget.addCommentRequested.connect(
+            lambda pid, body: self.channelAddCommentRequested.emit(self, pid, body)
+        )
+        self.posts_channel_widget.togglePinPostRequested.connect(
+            lambda pid: self.channelTogglePinPostRequested.emit(self, pid)
+        )
+        self.posts_channel_widget.deletePostRequested.connect(
+            lambda pid: self.channelDeletePostRequested.emit(self, pid)
+        )
+        self.stack.addWidget(self.posts_channel_widget)
+
+        self.schedule_channel_widget = GroupScheduleChannelWidget(
+            theme_key=theme_key, is_dark=is_dark, palette=self._palette, parent=self
+        )
+        self.schedule_channel_widget.refreshRequested.connect(lambda: self.channelRefreshRequested.emit(self))
+        self.schedule_channel_widget.addScheduleItemRequested.connect(
+            lambda payload: self.channelAddScheduleRequested.emit(self, payload)
+        )
+        self.schedule_channel_widget.deleteScheduleItemRequested.connect(
+            lambda iid: self.channelDeleteScheduleRequested.emit(self, iid)
+        )
+        self.schedule_channel_widget.importItemToFlowTimeRequested.connect(
+            lambda item: self.channelImportScheduleToFlowTimeRequested.emit(self, [item])
+        )
+        self.schedule_channel_widget.importAllToFlowTimeRequested.connect(
+            lambda items: self.channelImportScheduleToFlowTimeRequested.emit(self, items)
+        )
+        self.stack.addWidget(self.schedule_channel_widget)
+
+        self.resources_channel_widget = GroupResourcesChannelWidget(
+            theme_key=theme_key, is_dark=is_dark, palette=self._palette, parent=self
+        )
+        self.resources_channel_widget.refreshRequested.connect(lambda: self.channelRefreshRequested.emit(self))
+        self.resources_channel_widget.addResourceRequested.connect(
+            lambda payload: self.channelAddResourceRequested.emit(self, payload)
+        )
+        self.resources_channel_widget.deleteResourceRequested.connect(
+            lambda iid: self.channelDeleteResourceRequested.emit(self, iid)
+        )
+        self.resources_channel_widget.askWhisAboutResourceRequested.connect(
+            lambda item: self.channelAskWhisRequested.emit(self, item)
+        )
+        self.stack.addWidget(self.resources_channel_widget)
+
         # Autosave timer + Auto-Title timer (generazione automatica titolo contestuale)
         self._autosave_timer = QTimer(self)
         self._autosave_timer.setSingleShot(True)
@@ -2972,7 +3112,7 @@ class EditorPane(QWidget):
         if split_mode is not None:
             self._split_mode = bool(split_mode)
         tab = self.active_tab()
-        is_group = bool(tab and tab.workspace_type in ("group", "board"))
+        is_group = bool(tab and tab.workspace_type in ("group", "board", "channel"))
         if is_group:
             gcol = _group_color(tab.group_rec)
             self.active_indicator.setFixedHeight(2)
@@ -3023,6 +3163,12 @@ class EditorPane(QWidget):
         self.tab_bar_widget.set_theme(theme_key, self._palette, is_dark=is_dark)
         self.breadcrumb.set_theme(theme_key, self._palette, is_dark=is_dark)
         self.board_widget.set_theme(theme_key, self._palette)
+        if hasattr(self, "posts_channel_widget"):
+            self.posts_channel_widget.set_theme(theme_key, self._palette, is_dark=is_dark)
+        if hasattr(self, "schedule_channel_widget"):
+            self.schedule_channel_widget.set_theme(theme_key, self._palette, is_dark=is_dark)
+        if hasattr(self, "resources_channel_widget"):
+            self.resources_channel_widget.set_theme(theme_key, self._palette, is_dark=is_dark)
         if hasattr(self.editor_body, "set_theme_modes"):
             self.editor_body.set_theme_modes(is_dark, reading_mode)
         accent = self._palette.get("accent") or self._palette.get("nav_checked_border") or "#6366F1"
@@ -3056,7 +3202,7 @@ class EditorPane(QWidget):
 
     def _capture_current_tab_state(self):
         tab = self.active_tab()
-        if tab is None or tab.workspace_type == "board":
+        if tab is None or tab.workspace_type in ("board", "channel"):
             return
         tab.title = self.editor_title.text().strip() or tab.title or "Nuova nota"
         tab.subject = self.editor_subject.text().strip() or "Generale"
@@ -3343,6 +3489,11 @@ class EditorPane(QWidget):
             title=f"{src.title} (Copia)" if src.workspace_type == "local" else src.title,
             rel_path=src.rel_path,
             group_note_item=src.group_note_item,
+            channel_id=src.channel_id,
+            channel_kind=src.channel_kind,
+            channel_meta=src.channel_meta,
+            channel_data=src.channel_data,
+            category_name=src.category_name,
             content_markdown=src.content_markdown,
             is_dirty=False,
             is_locked_by_me=src.is_locked_by_me,
@@ -3362,6 +3513,30 @@ class EditorPane(QWidget):
         self._sync_reading_column_margins()
         if tab.workspace_type == "board":
             self.stack.setCurrentIndex(1)
+            return
+
+        if tab.workspace_type == "channel":
+            kind = (tab.channel_kind or CHANNEL_KIND_POSTS).lower()
+            widget_map = {
+                CHANNEL_KIND_POSTS: (2, self.posts_channel_widget),
+                CHANNEL_KIND_SCHEDULE: (3, self.schedule_channel_widget),
+                CHANNEL_KIND_RESOURCES: (4, self.resources_channel_widget),
+            }
+            stack_idx, target_w = widget_map.get(kind, (2, self.posts_channel_widget))
+            self.stack.setCurrentIndex(stack_idx)
+            cdata = tab.channel_data if isinstance(tab.channel_data, dict) else {}
+            if not cdata or cdata.get("loading"):
+                target_w.set_loading(tab.channel_meta, tab.group_rec)
+            else:
+                target_w.populate(
+                    tab.group_rec or {},
+                    tab.channel_meta or {},
+                    list(cdata.get("items") or []),
+                    is_admin=bool(cdata.get("is_admin")),
+                    can_write=bool(cdata.get("can_write", True)),
+                    current_author=str(cdata.get("author") or ""),
+                    permissions=cdata.get("permissions"),
+                )
             return
 
         self.stack.setCurrentIndex(0)
@@ -3495,7 +3670,7 @@ class EditorPane(QWidget):
         if self._loading_note or self.editor_body.is_studio_view:
             return
         tab = self.active_tab()
-        if tab is None or tab.workspace_type == "board" or tab.is_trashed:
+        if tab is None or tab.workspace_type in ("board", "channel") or tab.is_trashed:
             return
         tab.is_dirty = True
         tab.is_new_empty = False

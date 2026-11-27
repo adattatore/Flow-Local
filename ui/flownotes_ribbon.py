@@ -876,7 +876,7 @@ class FlowNotesRibbonWidget(QWidget):
 
     def _open_status_menu(self):
         tab = self._current_tab_ctx
-        if tab is None or getattr(tab, "workspace_type", "") == "board" or getattr(tab, "is_trashed", False):
+        if tab is None or getattr(tab, "workspace_type", "") in ("board", "channel") or getattr(tab, "is_trashed", False):
             return
         menu = QMenu(self)
         menu.setStyleSheet(self._menu_stylesheet())
@@ -1081,7 +1081,7 @@ class FlowNotesRibbonWidget(QWidget):
         ws_type = getattr(tab, "workspace_type", None) if tab is not None else None
         group_rec = getattr(tab, "group_rec", None) if tab is not None else None
         new_group_col: Optional[str] = None
-        if ws_type in ("group", "board") and isinstance(group_rec, dict):
+        if ws_type in ("group", "board", "channel") and isinstance(group_rec, dict):
             new_group_col = str(group_rec.get("accent_color") or group_rec.get("color") or "#38BDF8")
 
         if new_group_col != self._active_group_color:
@@ -1116,7 +1116,7 @@ class FlowNotesRibbonWidget(QWidget):
             else:
                 self._set_lock_button_visual("Modifica", "lock_open", enabled=True, save_mode=False)
                 self.btn_lock_action.setToolTip("Acquisisci il lock di modifica esclusiva nel gruppo")
-        elif ws_type == "board":
+        elif ws_type in ("board", "channel"):
             self._set_lock_button_visual("Modifica", "lock_open", enabled=False, save_mode=False)
             self.btn_publish_group.setEnabled(False)
             self.btn_copy_or_dup.setText("Duplica")

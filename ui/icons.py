@@ -109,6 +109,13 @@ ICON_MAP: Dict[str, str] = {
     "strikethrough": "ph.text-strikethrough-light",
     "text_t": "ph.text-t-light",
     "matrix": "ph.brackets-square-light",
+    "hash": "ph.hash-light",
+    "megaphone": "ph.megaphone-light",
+    "chat_text": "ph.chat-teardrop-text-light",
+    "bookmark": "ph.bookmark-simple-light",
+    "briefcase": "ph.briefcase-light",
+    "pin_fill": "ph.push-pin-fill",
+    "external_link": "ph.arrow-square-out-light",
 }
 
 _qta_ready: Optional[bool] = None

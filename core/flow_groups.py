@@ -18,8 +18,9 @@ import json
 import os
 import re
 import urllib.request
-from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
     from google.auth.transport.requests import Request
@@ -69,7 +70,199 @@ NOTE_STATUS_PUBLISHED = "published"
 NOTE_STATUS_MAINTENANCE = "maintenance"
 VALID_NOTE_STATUSES = (NOTE_STATUS_PUBLISHED, NOTE_STATUS_MAINTENANCE)
 
+CHANNEL_KIND_NOTES = "notes"
+CHANNEL_KIND_POSTS = "posts"
+CHANNEL_KIND_SCHEDULE = "schedule"
+CHANNEL_KIND_RESOURCES = "resources"
+VALID_CHANNEL_KINDS = (
+    CHANNEL_KIND_NOTES,
+    CHANNEL_KIND_POSTS,
+    CHANNEL_KIND_SCHEDULE,
+    CHANNEL_KIND_RESOURCES,
+)
+
+WRITE_POLICY_EVERYONE = "everyone"
+WRITE_POLICY_ADMIN_ONLY = "admin_only"
+VALID_WRITE_POLICIES = (WRITE_POLICY_EVERYONE, WRITE_POLICY_ADMIN_ONLY)
+
+DEFAULT_GROUP_PRESET = "student"
+GROUP_PRESETS: Dict[str, Dict[str, Any]] = {
+    "student": {
+        "label": "Studio / Università",
+        "subtitle": "Materie, appunti condivisi, bacheca avvisi, orari lezioni ed esami",
+        "category_label": "Materia / Corso",
+        "general_category_name": "GENERALE",
+        "general_channels": [
+            ("annunci", CHANNEL_KIND_POSTS, WRITE_POLICY_ADMIN_ONLY),
+            ("bacheca", CHANNEL_KIND_POSTS, WRITE_POLICY_EVERYONE),
+            ("orari-esami", CHANNEL_KIND_SCHEDULE, WRITE_POLICY_EVERYONE),
+            ("fonti-utili", CHANNEL_KIND_RESOURCES, WRITE_POLICY_EVERYONE),
+        ],
+        "subject_starter_channels": [
+            ("appunti", CHANNEL_KIND_NOTES, WRITE_POLICY_EVERYONE),
+            ("domande", CHANNEL_KIND_POSTS, WRITE_POLICY_EVERYONE),
+            ("materiali", CHANNEL_KIND_RESOURCES, WRITE_POLICY_EVERYONE),
+        ],
+    },
+    "work": {
+        "label": "Lavoro / Team",
+        "subtitle": "Progetti, documentazione, aggiornamenti, riunioni e risorse",
+        "category_label": "Progetto / Area",
+        "general_category_name": "TEAM",
+        "general_channels": [
+            ("aggiornamenti", CHANNEL_KIND_POSTS, WRITE_POLICY_ADMIN_ONLY),
+            ("bacheca-team", CHANNEL_KIND_POSTS, WRITE_POLICY_EVERYONE),
+            ("riunioni-scadenze", CHANNEL_KIND_SCHEDULE, WRITE_POLICY_EVERYONE),
+            ("link-risorse", CHANNEL_KIND_RESOURCES, WRITE_POLICY_EVERYONE),
+            ("documenti", CHANNEL_KIND_NOTES, WRITE_POLICY_EVERYONE),
+        ],
+        "subject_starter_channels": [
+            ("documenti", CHANNEL_KIND_NOTES, WRITE_POLICY_EVERYONE),
+            ("aggiornamenti", CHANNEL_KIND_POSTS, WRITE_POLICY_EVERYONE),
+            ("risorse", CHANNEL_KIND_RESOURCES, WRITE_POLICY_EVERYONE),
+        ],
+    },
+    "free": {
+        "label": "Libero / Personalizzato",
+        "subtitle": "Spazio flessibile per progetti personali, associazioni, viaggi o gruppi misti",
+        "category_label": "Sezione",
+        "general_category_name": "GENERALE",
+        "general_channels": [
+            ("bacheca", CHANNEL_KIND_POSTS, WRITE_POLICY_EVERYONE),
+            ("calendario", CHANNEL_KIND_SCHEDULE, WRITE_POLICY_EVERYONE),
+            ("fonti", CHANNEL_KIND_RESOURCES, WRITE_POLICY_EVERYONE),
+            ("note", CHANNEL_KIND_NOTES, WRITE_POLICY_EVERYONE),
+        ],
+        "subject_starter_channels": [
+            ("note", CHANNEL_KIND_NOTES, WRITE_POLICY_EVERYONE),
+            ("bacheca", CHANNEL_KIND_POSTS, WRITE_POLICY_EVERYONE),
+            ("fonti", CHANNEL_KIND_RESOURCES, WRITE_POLICY_EVERYONE),
+        ],
+    },
+}
+
 _HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+_SLUG_RE = re.compile(r"[^a-z0-9]+")
+
+
+def _slug_id(name: str, fallback: str = "item") -> str:
+    """Restituisce uno slug ASCII minuscolo sicuro per ID e nomi cartella."""
+    cleaned = (name or "").strip().lower()
+    for src, dst in (("à", "a"), ("è", "e"), ("é", "e"), ("ì", "i"), ("ò", "o"), ("ù", "u")):
+        cleaned = cleaned.replace(src, dst)
+    slug = _SLUG_RE.sub("-", cleaned).strip("-")
+    return slug or fallback
+
+
+def _unique_slug(base: str, used: set[str], fallback: str = "item") -> str:
+    root = _slug_id(base, fallback=fallback)
+    cand = root
+    idx = 2
+    while cand in used:
+        cand = f"{root}-{idx}"
+        idx += 1
+    used.add(cand)
+    return cand
+
+
+def build_preset_structure(
+    preset: str = DEFAULT_GROUP_PRESET,
+    subjects: Optional[List[str]] = None,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[str]]:
+    """Costruisce categorie, canali tipizzati e cartelle materie iniziali da un preset."""
+    p_key = preset if preset in GROUP_PRESETS else DEFAULT_GROUP_PRESET
+    cfg = GROUP_PRESETS[p_key]
+    now_iso = _utc_iso()
+
+    raw_subjs: List[str] = []
+    seen_s: set[str] = set()
+    for s in (subjects or []):
+        cs = (s or "").strip()
+        if cs and cs.lower() not in seen_s:
+            seen_s.add(cs.lower())
+            raw_subjs.append(cs)
+
+    non_general = [s for s in raw_subjs if s.lower() != "generale"]
+    categories: List[Dict[str, Any]] = []
+    channels: List[Dict[str, Any]] = []
+    used_cat_ids: set[str] = {"general"}
+    used_ch_ids: set[str] = set()
+    resolved_subjects: List[str] = []
+    seen_resolved: set[str] = set()
+
+    def _add_subj(subj_label: str) -> str:
+        s_dir = sanitize_filename(subj_label or "Generale") or "Generale"
+        if s_dir.lower() not in seen_resolved:
+            seen_resolved.add(s_dir.lower())
+            resolved_subjects.append(s_dir)
+        return s_dir
+
+    general_name = cfg["general_category_name"]
+    categories.append({
+        "id": "general",
+        "name": general_name,
+        "is_general": True,
+        "order": 0,
+    })
+
+    has_general_notes = False
+    for ch_name, ch_kind, ch_policy in cfg["general_channels"]:
+        ch_id = _unique_slug(f"gen-{ch_name}", used_ch_ids, fallback="ch")
+        subj_name = ""
+        if ch_kind == CHANNEL_KIND_NOTES:
+            has_general_notes = True
+            default_note_dir = "Documenti" if p_key == "work" else "Generale"
+            subj_name = _add_subj(default_note_dir)
+        channels.append({
+            "id": ch_id,
+            "category_id": "general",
+            "name": ch_name,
+            "kind": ch_kind,
+            "write_policy": ch_policy,
+            "subject_name": subj_name,
+            "created_at_utc": now_iso,
+            "updated_at_utc": "",
+        })
+
+    if p_key == "student" and (not non_general or "generale" in seen_s):
+        if not has_general_notes:
+            ch_id = _unique_slug("gen-appunti-generali", used_ch_ids, fallback="appunti")
+            channels.append({
+                "id": ch_id,
+                "category_id": "general",
+                "name": "appunti-generali",
+                "kind": CHANNEL_KIND_NOTES,
+                "write_policy": WRITE_POLICY_EVERYONE,
+                "subject_name": _add_subj("Generale"),
+                "created_at_utc": now_iso,
+                "updated_at_utc": "",
+            })
+
+    for idx, subj in enumerate(non_general, start=1):
+        cat_id = _unique_slug(subj, used_cat_ids, fallback=f"cat-{idx}")
+        categories.append({
+            "id": cat_id,
+            "name": subj,
+            "is_general": False,
+            "order": idx,
+        })
+        s_dir = _add_subj(subj)
+        for ch_name, ch_kind, ch_policy in cfg["subject_starter_channels"]:
+            ch_id = _unique_slug(f"{cat_id}-{ch_name}", used_ch_ids, fallback="ch")
+            channels.append({
+                "id": ch_id,
+                "category_id": cat_id,
+                "name": ch_name,
+                "kind": ch_kind,
+                "write_policy": ch_policy,
+                "subject_name": s_dir if ch_kind == CHANNEL_KIND_NOTES else "",
+                "created_at_utc": now_iso,
+                "updated_at_utc": "",
+            })
+
+    if not resolved_subjects:
+        resolved_subjects.append("Generale")
+    return categories, channels, resolved_subjects
 
 
 def normalize_hex_color(color: Optional[str], default: str = DEFAULT_GROUP_COLOR) -> str:
@@ -178,14 +371,204 @@ def normalize_group_manifest(
     subjs = data.get("subjects")
     if not isinstance(subjs, list) or not subjs:
         subjs = ["Generale"]
+    clean_subjs: List[str] = []
+    seen_subj_low: set[str] = set()
+    for s in subjs:
+        cs = str(s or "").strip()
+        if cs and cs.lower() not in seen_subj_low:
+            seen_subj_low.add(cs.lower())
+            clean_subjs.append(cs)
+    if not clean_subjs:
+        clean_subjs = ["Generale"]
     notes_meta = data.get("notes_meta") if isinstance(data.get("notes_meta"), dict) else {}
 
-    data["schema_version"] = 3
+    preset_raw = str(data.get("preset") or DEFAULT_GROUP_PRESET).strip().lower()
+    preset = preset_raw if preset_raw in GROUP_PRESETS else DEFAULT_GROUP_PRESET
+    preset_cfg = GROUP_PRESETS[preset]
+
+    raw_cats = data.get("categories")
+    raw_chs = data.get("channels")
+    norm_cats: List[Dict[str, Any]] = []
+    norm_chs: List[Dict[str, Any]] = []
+    used_cat_ids: set[str] = set()
+    used_ch_ids: set[str] = set()
+    cat_id_map: Dict[str, str] = {}
+
+    if isinstance(raw_cats, list) and raw_cats:
+        for idx, c in enumerate(raw_cats):
+            if not isinstance(c, dict):
+                continue
+            cname = str(c.get("name") or "").strip() or f"Sezione {idx + 1}"
+            raw_cid = str(c.get("id") or "").strip()
+            cid = raw_cid if (raw_cid and raw_cid not in used_cat_ids) else _unique_slug(raw_cid or cname, used_cat_ids, fallback=f"cat-{idx + 1}")
+            used_cat_ids.add(cid)
+            if raw_cid:
+                cat_id_map[raw_cid] = cid
+            norm_cats.append({
+                "id": cid,
+                "name": cname,
+                "is_general": bool(c.get("is_general", False)),
+                "order": int(c.get("order", idx)) if str(c.get("order", "")).lstrip("-").isdigit() else idx,
+            })
+
+    if not norm_cats:
+        # Migrazione automatica da v1/v2/v3 -> v4
+        used_cat_ids.add("general")
+        norm_cats.append({
+            "id": "general",
+            "name": preset_cfg["general_category_name"],
+            "is_general": True,
+            "order": 0,
+        })
+        for cname, ckind, cpol in (
+            ("bacheca", CHANNEL_KIND_POSTS, WRITE_POLICY_EVERYONE),
+            ("orari-scadenze", CHANNEL_KIND_SCHEDULE, WRITE_POLICY_EVERYONE),
+            ("fonti", CHANNEL_KIND_RESOURCES, WRITE_POLICY_EVERYONE),
+        ):
+            chid = _unique_slug(f"gen-{cname}", used_ch_ids, fallback="ch")
+            norm_chs.append({
+                "id": chid,
+                "category_id": "general",
+                "name": cname,
+                "kind": ckind,
+                "write_policy": cpol,
+                "subject_name": "",
+                "created_at_utc": str(data.get("updated_at_utc") or ""),
+                "updated_at_utc": "",
+            })
+        has_non_gen = any(s.lower() != "generale" for s in clean_subjs)
+        if any(s.lower() == "generale" for s in clean_subjs) or not has_non_gen:
+            chid = _unique_slug("gen-appunti-generali", used_ch_ids, fallback="appunti")
+            norm_chs.append({
+                "id": chid,
+                "category_id": "general",
+                "name": "appunti-generali",
+                "kind": CHANNEL_KIND_NOTES,
+                "write_policy": WRITE_POLICY_EVERYONE,
+                "subject_name": "Generale",
+                "created_at_utc": str(data.get("updated_at_utc") or ""),
+                "updated_at_utc": "",
+            })
+        order_idx = 1
+        for s in clean_subjs:
+            if s.lower() == "generale":
+                continue
+            cat_id = _unique_slug(s, used_cat_ids, fallback=f"cat-{order_idx}")
+            norm_cats.append({
+                "id": cat_id,
+                "name": s,
+                "is_general": False,
+                "order": order_idx,
+            })
+            order_idx += 1
+            chid = _unique_slug(f"{cat_id}-appunti", used_ch_ids, fallback="appunti")
+            norm_chs.append({
+                "id": chid,
+                "category_id": cat_id,
+                "name": "appunti",
+                "kind": CHANNEL_KIND_NOTES,
+                "write_policy": WRITE_POLICY_EVERYONE,
+                "subject_name": s,
+                "created_at_utc": str(data.get("updated_at_utc") or ""),
+                "updated_at_utc": "",
+            })
+    else:
+        if not any(c.get("is_general") for c in norm_cats):
+            norm_cats[0]["is_general"] = True
+        general_cid = next((c["id"] for c in norm_cats if c.get("is_general")), norm_cats[0]["id"])
+        valid_cids = {c["id"] for c in norm_cats}
+
+        if isinstance(raw_chs, list):
+            for idx, ch in enumerate(raw_chs):
+                if not isinstance(ch, dict):
+                    continue
+                ch_name = str(ch.get("name") or "").strip() or f"canale-{idx + 1}"
+                raw_chid = str(ch.get("id") or "").strip()
+                chid = raw_chid if (raw_chid and raw_chid not in used_ch_ids) else _unique_slug(raw_chid or ch_name, used_ch_ids, fallback=f"ch-{idx + 1}")
+                used_ch_ids.add(chid)
+                cat_ref = cat_id_map.get(str(ch.get("category_id") or "").strip(), str(ch.get("category_id") or "").strip())
+                if cat_ref not in valid_cids:
+                    cat_ref = general_cid
+                kind = str(ch.get("kind") or CHANNEL_KIND_POSTS).strip().lower()
+                if kind not in VALID_CHANNEL_KINDS:
+                    kind = CHANNEL_KIND_POSTS
+                pol = str(ch.get("write_policy") or WRITE_POLICY_EVERYONE).strip().lower()
+                if pol not in VALID_WRITE_POLICIES:
+                    pol = WRITE_POLICY_EVERYONE
+                subj_name = str(ch.get("subject_name") or "").strip()
+                if kind == CHANNEL_KIND_NOTES and not subj_name:
+                    subj_name = sanitize_filename(ch_name) or "Generale"
+                norm_chs.append({
+                    "id": chid,
+                    "category_id": cat_ref,
+                    "name": ch_name,
+                    "kind": kind,
+                    "write_policy": pol,
+                    "subject_name": subj_name if kind == CHANNEL_KIND_NOTES else "",
+                    "created_at_utc": str(ch.get("created_at_utc") or ""),
+                    "updated_at_utc": str(ch.get("updated_at_utc") or ""),
+                })
+
+    # Assicura che ogni cartella materia abbia almeno un canale 'notes' e sincronizza `subjects`
+    general_cid = next((c["id"] for c in norm_cats if c.get("is_general")), norm_cats[0]["id"])
+    cat_by_name = {c["name"].lower(): c["id"] for c in norm_cats}
+    notes_subjects_low = {
+        (ch.get("subject_name") or "").strip().lower()
+        for ch in norm_chs
+        if ch.get("kind") == CHANNEL_KIND_NOTES and (ch.get("subject_name") or "").strip()
+    }
+    next_order = max((int(c.get("order", 0)) for c in norm_cats), default=0) + 1
+    for s in clean_subjs:
+        if s.lower() not in notes_subjects_low:
+            if s.lower() == "generale":
+                target_cid = general_cid
+                ch_label = "appunti-generali"
+            elif s.lower() in cat_by_name:
+                target_cid = cat_by_name[s.lower()]
+                ch_label = "appunti"
+            else:
+                target_cid = _unique_slug(s, used_cat_ids, fallback=f"cat-{next_order}")
+                norm_cats.append({
+                    "id": target_cid,
+                    "name": s,
+                    "is_general": False,
+                    "order": next_order,
+                })
+                cat_by_name[s.lower()] = target_cid
+                next_order += 1
+                ch_label = "appunti"
+            chid = _unique_slug(f"{target_cid}-{ch_label}", used_ch_ids, fallback="appunti")
+            norm_chs.append({
+                "id": chid,
+                "category_id": target_cid,
+                "name": ch_label,
+                "kind": CHANNEL_KIND_NOTES,
+                "write_policy": WRITE_POLICY_EVERYONE,
+                "subject_name": s,
+                "created_at_utc": str(data.get("updated_at_utc") or ""),
+                "updated_at_utc": "",
+            })
+            notes_subjects_low.add(s.lower())
+
+    final_subj_map: Dict[str, str] = {}
+    for s in clean_subjs:
+        final_subj_map.setdefault(s.lower(), s)
+    for ch in norm_chs:
+        if ch.get("kind") == CHANNEL_KIND_NOTES and (ch.get("subject_name") or "").strip():
+            sn = ch["subject_name"].strip()
+            final_subj_map.setdefault(sn.lower(), sn)
+    final_subjects = sorted(final_subj_map.values()) or ["Generale"]
+    norm_cats.sort(key=lambda c: (0 if c.get("is_general") else 1, int(c.get("order", 0)), c["name"].lower()))
+
+    data["schema_version"] = 4
+    data["preset"] = preset
     data["group_name"] = clean_name
     data["color"] = clean_color
     data["created_by"] = created_by
     data["created_by_email"] = created_by_email
-    data["subjects"] = list(subjs)
+    data["subjects"] = final_subjects
+    data["categories"] = norm_cats
+    data["channels"] = norm_chs
     data["members"] = normalized_members
     data["permissions"] = perms
     data["notes_meta"] = notes_meta
@@ -515,20 +898,25 @@ class FlowGroupsManager:
         local_fallback_path: str = "",
         share_link: bool = True,
         color: str = DEFAULT_GROUP_COLOR,
+        preset: str = DEFAULT_GROUP_PRESET,
     ) -> Dict[str, Any]:
         clean_name = (group_name or "FlowGroup").strip()
         clean_color = normalize_hex_color(color, DEFAULT_GROUP_COLOR)
-        subj_list = [s.strip() for s in (subjects or ["Generale"]) if s.strip()] or ["Generale"]
+        clean_preset = preset if preset in GROUP_PRESETS else DEFAULT_GROUP_PRESET
+        categories, channels, subj_list = build_preset_structure(clean_preset, subjects)
         ident = self._current_author_identity(author)
         now_iso = _utc_iso()
         manifest = normalize_group_manifest(
             {
-                "schema_version": 3,
+                "schema_version": 4,
+                "preset": clean_preset,
                 "group_name": clean_name,
                 "color": clean_color,
                 "created_by": ident["name"],
                 "created_by_email": ident["email"],
                 "subjects": subj_list,
+                "categories": categories,
+                "channels": channels,
                 "members": [
                     {
                         "name": ident["name"],
@@ -552,7 +940,8 @@ class FlowGroupsManager:
         if lpath:
             os.makedirs(lpath, exist_ok=True)
             os.makedirs(os.path.join(lpath, ".history"), exist_ok=True)
-            for subj in subj_list:
+            os.makedirs(os.path.join(lpath, ".channels"), exist_ok=True)
+            for subj in manifest["subjects"]:
                 os.makedirs(os.path.join(lpath, sanitize_filename(subj)), exist_ok=True)
             manifest_path = os.path.join(lpath, "group_manifest.json")
             with open(manifest_path, "w", encoding="utf-8") as f:
@@ -563,7 +952,8 @@ class FlowGroupsManager:
                 raise RuntimeError("Google Drive non autenticato.")
             drive_folder_id = self._ensure_drive_folder(service, f"FlowGroup - {clean_name}")
             self._ensure_drive_folder(service, ".history", parent_id=drive_folder_id)
-            for subj in subj_list:
+            self._ensure_drive_folder(service, ".channels", parent_id=drive_folder_id)
+            for subj in manifest["subjects"]:
                 self._ensure_drive_folder(service, sanitize_filename(subj), parent_id=drive_folder_id)
             self._upsert_drive_text(
                 service,
@@ -599,6 +989,7 @@ class FlowGroupsManager:
             "share_link": web_link,
             "color": clean_color,
             "role": "admin",
+            "preset": clean_preset,
         }
 
     def join_group(
@@ -1473,10 +1864,10 @@ class FlowGroupsManager:
         return dict(cur_perms)
 
     def read_group_manifest(self, group_rec: Dict[str, Any]) -> Dict[str, Any]:
-        """Legge group_manifest.json dal gruppo (Locale o Drive) e lo normalizza allo schema v3."""
+        """Legge group_manifest.json dal gruppo (Locale o Drive) e lo normalizza allo schema v4."""
         fallback_color = normalize_hex_color(group_rec.get("color"), DEFAULT_GROUP_COLOR)
         raw_manifest: Dict[str, Any] = {
-            "schema_version": 3,
+            "schema_version": 4,
             "group_name": group_rec.get("group_name") or "Gruppo",
             "color": fallback_color,
             "subjects": ["Generale"],
@@ -1533,38 +1924,787 @@ class FlowGroupsManager:
         return manifest
 
     def create_group_subject(self, group_rec: Dict[str, Any], subject_name: str) -> str:
-        """Crea una nuova cartella materia/canale nel gruppo e aggiorna group_manifest.json."""
-        subj_dir = sanitize_filename((subject_name or "").strip() or "Generale")
+        """Crea una nuova cartella materia/canale nel gruppo e aggiorna group_manifest.json (v4)."""
+        clean_label = (subject_name or "").strip() or "Generale"
+        subj_dir = sanitize_filename(clean_label) or "Generale"
         lpath = (group_rec.get("local_fallback_path") or "").strip()
         if lpath:
             os.makedirs(os.path.join(lpath, subj_dir), exist_ok=True)
-            manifest = self.read_group_manifest(group_rec)
-            subjs = set(manifest.get("subjects") or [])
-            subjs.add(subj_dir)
-            manifest["subjects"] = sorted(subjs)
-            manifest["updated_at_utc"] = _utc_iso()
-            with open(os.path.join(lpath, "group_manifest.json"), "w", encoding="utf-8") as mf:
-                json.dump(manifest, mf, ensure_ascii=False, indent=2)
-            return subj_dir
+        else:
+            fid = (group_rec.get("drive_folder_id") or "").strip()
+            service = self.get_drive_service(interactive=True)
+            if not service or not fid:
+                raise RuntimeError("Google Drive non connesso.")
+            self._ensure_drive_folder(service, subj_dir, parent_id=fid)
 
-        fid = (group_rec.get("drive_folder_id") or "").strip()
-        service = self.get_drive_service(interactive=True)
-        if not service or not fid:
-            raise RuntimeError("Google Drive non connesso.")
-        self._ensure_drive_folder(service, subj_dir, parent_id=fid)
         manifest = self.read_group_manifest(group_rec)
         subjs = set(manifest.get("subjects") or [])
         subjs.add(subj_dir)
         manifest["subjects"] = sorted(subjs)
         manifest["updated_at_utc"] = _utc_iso()
-        self._upsert_drive_text(
-            service,
-            "group_manifest.json",
-            fid,
-            json.dumps(manifest, ensure_ascii=False, indent=2),
-            mime_type="application/json",
+        manifest = normalize_group_manifest(
+            manifest,
+            group_name=group_rec.get("group_name") or manifest.get("group_name") or "Gruppo",
+            fallback_color=manifest.get("color") or DEFAULT_GROUP_COLOR,
         )
+        self._save_group_manifest(group_rec, manifest, interactive=True)
         return subj_dir
+
+    # ------------------------------------------------------------------
+    # CATEGORIE & CANALI TIPIZZATI (SCHEMA V4)
+    # ------------------------------------------------------------------
+    def can_write_channel(
+        self,
+        group_rec: Dict[str, Any],
+        channel_meta: Optional[Dict[str, Any]] = None,
+        manifest: Optional[Dict[str, Any]] = None,
+        author: str = "",
+    ) -> bool:
+        mf = manifest if manifest is not None else self.read_group_manifest(group_rec)
+        if self.is_admin(group_rec, mf, author=author):
+            return True
+        pol = str((channel_meta or {}).get("write_policy") or WRITE_POLICY_EVERYONE).strip().lower()
+        return pol != WRITE_POLICY_ADMIN_ONLY
+
+    def _find_channel_in_manifest(self, manifest: Dict[str, Any], channel_id: str) -> Optional[Dict[str, Any]]:
+        cid = (channel_id or "").strip()
+        for ch in manifest.get("channels") or []:
+            if isinstance(ch, dict) and ch.get("id") == cid:
+                return ch
+        return None
+
+    def create_category(
+        self,
+        group_rec: Dict[str, Any],
+        name: str,
+        starter_kinds: Optional[List[str]] = None,
+        author: str = "",
+    ) -> Dict[str, Any]:
+        """Crea una nuova categoria/materia nel gruppo e relativi canali iniziali."""
+        clean_name = (name or "").strip()
+        if not clean_name:
+            raise ValueError("Inserisci il nome della categoria.")
+        manifest = self.read_group_manifest(group_rec)
+        cats = list(manifest.get("categories") or [])
+        chs = list(manifest.get("channels") or [])
+        used_cat_ids = {c["id"] for c in cats if isinstance(c, dict) and c.get("id")}
+        used_ch_ids = {c["id"] for c in chs if isinstance(c, dict) and c.get("id")}
+
+        cat_id = _unique_slug(clean_name, used_cat_ids, fallback="cat")
+        next_order = max((int(c.get("order", 0)) for c in cats), default=0) + 1
+        cat_obj = {
+            "id": cat_id,
+            "name": clean_name,
+            "is_general": False,
+            "order": next_order,
+        }
+        cats.append(cat_obj)
+
+        preset_key = manifest.get("preset") or DEFAULT_GROUP_PRESET
+        preset_cfg = GROUP_PRESETS.get(preset_key, GROUP_PRESETS[DEFAULT_GROUP_PRESET])
+        kinds_to_add = [k for k in (starter_kinds or [CHANNEL_KIND_NOTES, CHANNEL_KIND_POSTS]) if k in VALID_CHANNEL_KINDS]
+        default_names = {
+            CHANNEL_KIND_NOTES: "documenti" if preset_key == "work" else ("note" if preset_key == "free" else "appunti"),
+            CHANNEL_KIND_POSTS: "aggiornamenti" if preset_key == "work" else ("domande" if preset_key == "student" else "bacheca"),
+            CHANNEL_KIND_SCHEDULE: "riunioni-scadenze" if preset_key == "work" else "orari-scadenze",
+            CHANNEL_KIND_RESOURCES: "risorse" if preset_key == "work" else ("materiali" if preset_key == "student" else "fonti"),
+        }
+        if not kinds_to_add and starter_kinds is None:
+            kinds_to_add = [k for _, k, _ in preset_cfg.get("subject_starter_channels", [])]
+
+        now_iso = _utc_iso()
+        created_channels: List[Dict[str, Any]] = []
+        subjs = set(manifest.get("subjects") or [])
+
+        lpath = (group_rec.get("local_fallback_path") or "").strip()
+        service = None if lpath else self.get_drive_service(interactive=True)
+        fid = (group_rec.get("drive_folder_id") or "").strip()
+        if not lpath and (not service or not fid):
+            raise RuntimeError("Google Drive non connesso.")
+
+        for kind in kinds_to_add:
+            ch_label = default_names.get(kind, kind)
+            ch_id = _unique_slug(f"{cat_id}-{ch_label}", used_ch_ids, fallback="ch")
+            subj_name = ""
+            if kind == CHANNEL_KIND_NOTES:
+                subj_name = sanitize_filename(clean_name) or cat_id
+                if subj_name in subjs:
+                    subj_name = sanitize_filename(f"{clean_name}_{ch_label}")
+                subjs.add(subj_name)
+                if lpath:
+                    os.makedirs(os.path.join(lpath, subj_name), exist_ok=True)
+                else:
+                    self._ensure_drive_folder(service, subj_name, parent_id=fid)
+            else:
+                if lpath:
+                    os.makedirs(os.path.join(lpath, ".channels", sanitize_filename(ch_id)), exist_ok=True)
+                else:
+                    ch_root = self._ensure_drive_folder(service, ".channels", parent_id=fid)
+                    self._ensure_drive_folder(service, sanitize_filename(ch_id), parent_id=ch_root)
+
+            ch_obj = {
+                "id": ch_id,
+                "category_id": cat_id,
+                "name": ch_label,
+                "kind": kind,
+                "write_policy": WRITE_POLICY_EVERYONE,
+                "subject_name": subj_name,
+                "created_at_utc": now_iso,
+                "updated_at_utc": "",
+            }
+            chs.append(ch_obj)
+            created_channels.append(ch_obj)
+
+        manifest["categories"] = cats
+        manifest["channels"] = chs
+        manifest["subjects"] = sorted(subjs) or ["Generale"]
+        manifest["updated_at_utc"] = now_iso
+        manifest = normalize_group_manifest(
+            manifest,
+            group_name=group_rec.get("group_name") or manifest.get("group_name") or "Gruppo",
+            fallback_color=manifest.get("color") or DEFAULT_GROUP_COLOR,
+        )
+        self._save_group_manifest(group_rec, manifest, interactive=True)
+        return {"category": cat_obj, "channels": created_channels}
+
+    def rename_category(
+        self,
+        group_rec: Dict[str, Any],
+        category_id: str,
+        new_name: str,
+        author: str = "",
+    ) -> Dict[str, Any]:
+        clean_name = (new_name or "").strip()
+        if not clean_name:
+            raise ValueError("Il nome della categoria non può essere vuoto.")
+        manifest = self.read_group_manifest(group_rec)
+        if not self.is_admin(group_rec, manifest, author=author):
+            raise PermissionError("Solo un Amministratore può rinominare le categorie.")
+        cats = manifest.get("categories") or []
+        target = next((c for c in cats if isinstance(c, dict) and c.get("id") == category_id), None)
+        if target is None:
+            raise ValueError("Categoria non trovata.")
+        target["name"] = clean_name
+        manifest["updated_at_utc"] = _utc_iso()
+        self._save_group_manifest(group_rec, manifest, interactive=True)
+        return dict(target)
+
+    def delete_category(
+        self,
+        group_rec: Dict[str, Any],
+        category_id: str,
+        author: str = "",
+    ) -> bool:
+        manifest = self.read_group_manifest(group_rec)
+        if not self.is_admin(group_rec, manifest, author=author):
+            raise PermissionError("Solo un Amministratore può eliminare una categoria.")
+        cats = manifest.get("categories") or []
+        target = next((c for c in cats if isinstance(c, dict) and c.get("id") == category_id), None)
+        if target is None:
+            return False
+        if target.get("is_general"):
+            raise ValueError("La categoria principale non può essere eliminata.")
+        manifest["categories"] = [c for c in cats if c.get("id") != category_id]
+        removed_chs = [ch for ch in (manifest.get("channels") or []) if ch.get("category_id") == category_id]
+        removed_subjs = {ch.get("subject_name") for ch in removed_chs if ch.get("subject_name")}
+        manifest["channels"] = [ch for ch in (manifest.get("channels") or []) if ch.get("category_id") != category_id]
+        manifest["subjects"] = [s for s in (manifest.get("subjects") or []) if s not in removed_subjs] or ["Generale"]
+        manifest["updated_at_utc"] = _utc_iso()
+        self._save_group_manifest(group_rec, manifest, interactive=True)
+        return True
+
+    def create_channel(
+        self,
+        group_rec: Dict[str, Any],
+        category_id: str,
+        name: str,
+        kind: str,
+        write_policy: str = WRITE_POLICY_EVERYONE,
+        author: str = "",
+    ) -> Dict[str, Any]:
+        clean_name = (name or "").strip().lower().replace(" ", "-")
+        clean_name = re.sub(r"[^a-zA-Z0-9àèéìòù_-]+", "-", clean_name).strip("-")
+        if not clean_name:
+            raise ValueError("Inserisci un nome valido per il canale.")
+        k_norm = (kind or CHANNEL_KIND_POSTS).strip().lower()
+        if k_norm not in VALID_CHANNEL_KINDS:
+            raise ValueError(f"Tipo di canale non valido: {kind}")
+
+        manifest = self.read_group_manifest(group_rec)
+        cats = manifest.get("categories") or []
+        target_cat = next((c for c in cats if isinstance(c, dict) and c.get("id") == category_id), None)
+        if target_cat is None:
+            target_cat = next((c for c in cats if c.get("is_general")), None)
+        if target_cat is None:
+            raise ValueError("Categoria di destinazione non trovata.")
+
+        pol_norm = (write_policy or WRITE_POLICY_EVERYONE).strip().lower()
+        if pol_norm not in VALID_WRITE_POLICIES:
+            pol_norm = WRITE_POLICY_EVERYONE
+        if pol_norm == WRITE_POLICY_ADMIN_ONLY and not self.is_admin(group_rec, manifest, author=author):
+            pol_norm = WRITE_POLICY_EVERYONE
+
+        chs = list(manifest.get("channels") or [])
+        used_ch_ids = {c["id"] for c in chs if isinstance(c, dict) and c.get("id")}
+        ch_id = _unique_slug(f"{target_cat['id']}-{clean_name}", used_ch_ids, fallback="ch")
+        now_iso = _utc_iso()
+
+        lpath = (group_rec.get("local_fallback_path") or "").strip()
+        service = None if lpath else self.get_drive_service(interactive=True)
+        fid = (group_rec.get("drive_folder_id") or "").strip()
+        if not lpath and (not service or not fid):
+            raise RuntimeError("Google Drive non connesso.")
+
+        subj_name = ""
+        subjs = set(manifest.get("subjects") or [])
+        if k_norm == CHANNEL_KIND_NOTES:
+            base_subj = clean_name if target_cat.get("is_general") else f"{target_cat['name']}_{clean_name}"
+            subj_name = sanitize_filename(base_subj) or ch_id
+            idx_s = 2
+            while subj_name in subjs:
+                subj_name = sanitize_filename(f"{base_subj}_{idx_s}")
+                idx_s += 1
+            subjs.add(subj_name)
+            if lpath:
+                os.makedirs(os.path.join(lpath, subj_name), exist_ok=True)
+            else:
+                self._ensure_drive_folder(service, subj_name, parent_id=fid)
+        else:
+            if lpath:
+                os.makedirs(os.path.join(lpath, ".channels", sanitize_filename(ch_id)), exist_ok=True)
+            else:
+                ch_root = self._ensure_drive_folder(service, ".channels", parent_id=fid)
+                self._ensure_drive_folder(service, sanitize_filename(ch_id), parent_id=ch_root)
+
+        ch_obj = {
+            "id": ch_id,
+            "category_id": target_cat["id"],
+            "name": clean_name,
+            "kind": k_norm,
+            "write_policy": pol_norm,
+            "subject_name": subj_name,
+            "created_at_utc": now_iso,
+            "updated_at_utc": "",
+        }
+        chs.append(ch_obj)
+        manifest["channels"] = chs
+        manifest["subjects"] = sorted(subjs) or ["Generale"]
+        manifest["updated_at_utc"] = now_iso
+        self._save_group_manifest(group_rec, manifest, interactive=True)
+        return ch_obj
+
+    def update_channel_policy(
+        self,
+        group_rec: Dict[str, Any],
+        channel_id: str,
+        write_policy: str,
+        author: str = "",
+    ) -> Dict[str, Any]:
+        pol_norm = (write_policy or WRITE_POLICY_EVERYONE).strip().lower()
+        if pol_norm not in VALID_WRITE_POLICIES:
+            raise ValueError(f"Policy non valida: {write_policy}")
+        manifest = self.read_group_manifest(group_rec)
+        if not self.is_admin(group_rec, manifest, author=author):
+            raise PermissionError("Solo un Amministratore può modificare i permessi di un canale.")
+        ch = self._find_channel_in_manifest(manifest, channel_id)
+        if ch is None:
+            raise ValueError("Canale non trovato.")
+        ch["write_policy"] = pol_norm
+        manifest["updated_at_utc"] = _utc_iso()
+        self._save_group_manifest(group_rec, manifest, interactive=True)
+        return dict(ch)
+
+    def delete_channel(
+        self,
+        group_rec: Dict[str, Any],
+        channel_id: str,
+        author: str = "",
+    ) -> bool:
+        manifest = self.read_group_manifest(group_rec)
+        if not self.is_admin(group_rec, manifest, author=author):
+            raise PermissionError("Solo un Amministratore può eliminare un canale.")
+        chs = manifest.get("channels") or []
+        target = next((ch for ch in chs if ch.get("id") == channel_id), None)
+        if target is None:
+            return False
+        manifest["channels"] = [ch for ch in chs if ch.get("id") != channel_id]
+        if target.get("subject_name"):
+            manifest["subjects"] = [
+                s for s in (manifest.get("subjects") or []) if s != target["subject_name"]
+            ] or ["Generale"]
+        manifest["updated_at_utc"] = _utc_iso()
+        self._save_group_manifest(group_rec, manifest, interactive=True)
+        return True
+
+    # ------------------------------------------------------------------
+    # STORAGE CONFLITTO-ZERO CANALI (.channels/<channel_id>/*.json)
+    # ------------------------------------------------------------------
+    def _ensure_channel_storage(
+        self,
+        group_rec: Dict[str, Any],
+        channel_id: str,
+        interactive: bool = True,
+    ) -> Tuple[str, Any, str]:
+        safe_cid = sanitize_filename(channel_id or "channel") or "channel"
+        lpath = (group_rec.get("local_fallback_path") or "").strip()
+        if lpath:
+            cdir = os.path.join(lpath, ".channels", safe_cid)
+            os.makedirs(cdir, exist_ok=True)
+            return (cdir, None, "")
+        fid = (group_rec.get("drive_folder_id") or "").strip()
+        service = self.get_drive_service(interactive=interactive)
+        if not service or not fid:
+            if interactive:
+                raise RuntimeError("Google Drive non connesso.")
+            return ("", None, "")
+        ch_root = self._ensure_drive_folder(service, ".channels", parent_id=fid)
+        ch_dir_id = self._ensure_drive_folder(service, safe_cid, parent_id=ch_root)
+        return ("", service, ch_dir_id)
+
+    def _write_channel_json(
+        self,
+        group_rec: Dict[str, Any],
+        channel_id: str,
+        filename: str,
+        payload: Dict[str, Any],
+        interactive: bool = True,
+    ) -> None:
+        cdir, service, ch_dir_id = self._ensure_channel_storage(group_rec, channel_id, interactive=interactive)
+        text = json.dumps(payload, ensure_ascii=False, indent=2)
+        if cdir:
+            with open(os.path.join(cdir, filename), "w", encoding="utf-8") as f:
+                f.write(text)
+            return
+        if service and ch_dir_id:
+            self._upsert_drive_text(service, filename, ch_dir_id, text, mime_type="application/json")
+
+    def _list_channel_jsons(
+        self,
+        group_rec: Dict[str, Any],
+        channel_id: str,
+        prefix: str = "",
+        interactive: bool = False,
+    ) -> List[Tuple[str, Dict[str, Any]]]:
+        safe_cid = sanitize_filename(channel_id or "channel") or "channel"
+        results: List[Tuple[str, Dict[str, Any]]] = []
+        lpath = (group_rec.get("local_fallback_path") or "").strip()
+        if lpath:
+            cdir = os.path.join(lpath, ".channels", safe_cid)
+            if not os.path.isdir(cdir):
+                return []
+            for fn in sorted(os.listdir(cdir)):
+                if not fn.endswith(".json") or (prefix and not fn.startswith(prefix)):
+                    continue
+                try:
+                    with open(os.path.join(cdir, fn), "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                    if isinstance(data, dict):
+                        results.append((fn, data))
+                except Exception:
+                    pass
+            return results
+
+        fid = (group_rec.get("drive_folder_id") or "").strip()
+        service = self.get_drive_service(interactive=interactive)
+        if not service or not fid:
+            return []
+        ch_root = self._find_drive_item(service, ".channels", parent_id=fid, mime_type=_DRIVE_FOLDER_MIME)
+        if not ch_root:
+            return []
+        ch_dir = self._find_drive_item(service, safe_cid, parent_id=ch_root["id"], mime_type=_DRIVE_FOLDER_MIME)
+        if not ch_dir:
+            return []
+        resp = (
+            service.files()
+            .list(
+                q=f"'{_escape_drive_q(ch_dir['id'])}' in parents and trashed = false",
+                fields="files(id,name)",
+                pageSize=200,
+                supportsAllDrives=True,
+                includeItemsFromAllDrives=True,
+            )
+            .execute()
+        )
+        for item in resp.get("files") or []:
+            fn = item.get("name") or ""
+            if not fn.endswith(".json") or (prefix and not fn.startswith(prefix)):
+                continue
+            try:
+                data = json.loads(self._download_drive_text(service, item["id"]))
+                if isinstance(data, dict):
+                    results.append((fn, data))
+            except Exception:
+                pass
+        return results
+
+    def _delete_channel_json(
+        self,
+        group_rec: Dict[str, Any],
+        channel_id: str,
+        filename: str,
+        interactive: bool = True,
+    ) -> bool:
+        safe_cid = sanitize_filename(channel_id or "channel") or "channel"
+        lpath = (group_rec.get("local_fallback_path") or "").strip()
+        if lpath:
+            fp = os.path.join(lpath, ".channels", safe_cid, filename)
+            if os.path.exists(fp):
+                os.remove(fp)
+                return True
+            return False
+        fid = (group_rec.get("drive_folder_id") or "").strip()
+        service = self.get_drive_service(interactive=interactive)
+        if not service or not fid:
+            return False
+        ch_root = self._find_drive_item(service, ".channels", parent_id=fid, mime_type=_DRIVE_FOLDER_MIME)
+        if not ch_root:
+            return False
+        ch_dir = self._find_drive_item(service, safe_cid, parent_id=ch_root["id"], mime_type=_DRIVE_FOLDER_MIME)
+        if not ch_dir:
+            return False
+        item = self._find_drive_item(service, filename, parent_id=ch_dir["id"])
+        if item:
+            self._delete_drive_item(service, item["id"])
+            return True
+        return False
+
+    def _touch_channel_activity(self, group_rec: Dict[str, Any], channel_id: str, ts_iso: str) -> None:
+        try:
+            manifest = self.read_group_manifest(group_rec)
+            ch = self._find_channel_in_manifest(manifest, channel_id)
+            if ch is not None:
+                ch["updated_at_utc"] = ts_iso
+                manifest["updated_at_utc"] = ts_iso
+                self._save_group_manifest(group_rec, manifest, interactive=False)
+        except Exception:
+            pass
+
+    def _can_delete_channel_entry(
+        self,
+        group_rec: Dict[str, Any],
+        manifest: Dict[str, Any],
+        entry: Dict[str, Any],
+        author: str = "",
+    ) -> bool:
+        if self.is_admin(group_rec, manifest, author=author):
+            return True
+        perms = manifest.get("permissions") if isinstance(manifest.get("permissions"), dict) else DEFAULT_GROUP_PERMISSIONS
+        if perms.get("users_can_delete_any"):
+            return True
+        if not perms.get("users_can_delete_own", True):
+            return False
+        ident = self._current_author_identity(author)
+        cur_email = (ident.get("email") or "").strip().lower()
+        cur_name = (ident.get("name") or "").strip().lower()
+        cb_email = (entry.get("author_email") or "").strip().lower()
+        cb_name = (entry.get("author_name") or "").strip().lower()
+        if cur_email and cb_email and cur_email == cb_email:
+            return True
+        if cur_name and cb_name and cur_name == cb_name:
+            return True
+        return False
+
+    # ------------------------------------------------------------------
+    # CANALE BACHECA POST (posts)
+    # ------------------------------------------------------------------
+    def list_channel_posts(self, group_rec: Dict[str, Any], channel_id: str) -> List[Dict[str, Any]]:
+        entries = self._list_channel_jsons(group_rec, channel_id, interactive=False)
+        posts_by_id: Dict[str, Dict[str, Any]] = {}
+        comments_by_post: Dict[str, List[Dict[str, Any]]] = {}
+        for fn, data in entries:
+            if fn.startswith("post_"):
+                pid = str(data.get("id") or os.path.splitext(fn)[0])
+                post = dict(data)
+                post["id"] = pid
+                post["_filename"] = fn
+                post["comments"] = []
+                posts_by_id[pid] = post
+            elif fn.startswith("comment_"):
+                pid = str(data.get("post_id") or "")
+                if pid:
+                    comments_by_post.setdefault(pid, []).append(dict(data))
+
+        for pid, post in posts_by_id.items():
+            cmts = comments_by_post.get(pid) or []
+            cmts.sort(key=lambda c: str(c.get("created_at_utc") or ""))
+            post["comments"] = cmts
+
+        ordered = list(posts_by_id.values())
+        ordered.sort(
+            key=lambda p: (1 if p.get("is_pinned") else 0, str(p.get("created_at_utc") or "")),
+            reverse=True,
+        )
+        return ordered
+
+    def create_channel_post(
+        self,
+        group_rec: Dict[str, Any],
+        channel_id: str,
+        title: str,
+        body: str,
+        tag: str = "Discussione",
+        author: str = "",
+    ) -> Dict[str, Any]:
+        manifest = self.read_group_manifest(group_rec)
+        ch = self._find_channel_in_manifest(manifest, channel_id)
+        if ch is None:
+            raise ValueError("Canale non trovato.")
+        if not self.can_write_channel(group_rec, ch, manifest=manifest, author=author):
+            raise PermissionError("Solo gli Amministratori possono pubblicare in questo canale.")
+        clean_title = (title or "").strip()
+        clean_body = (body or "").strip()
+        if not clean_title and not clean_body:
+            raise ValueError("Inserisci un titolo o un testo per il post.")
+        ident = self._current_author_identity(author)
+        now_dt = _utc_now()
+        now_iso = _utc_iso(now_dt)
+        post_id = uuid.uuid4().hex[:10]
+        fn = f"post_{now_dt.strftime('%Y%m%dT%H%M%SZ')}_{post_id}.json"
+        payload: Dict[str, Any] = {
+            "id": post_id,
+            "channel_id": channel_id,
+            "title": clean_title or "Post senza titolo",
+            "body": clean_body,
+            "tag": (tag or "Discussione").strip() or "Discussione",
+            "author_name": ident["name"],
+            "author_email": ident["email"],
+            "created_at_utc": now_iso,
+            "updated_at_utc": now_iso,
+            "is_pinned": False,
+        }
+        self._write_channel_json(group_rec, channel_id, fn, payload, interactive=True)
+        self._touch_channel_activity(group_rec, channel_id, now_iso)
+        payload["comments"] = []
+        payload["_filename"] = fn
+        return payload
+
+    def add_post_comment(
+        self,
+        group_rec: Dict[str, Any],
+        channel_id: str,
+        post_id: str,
+        body: str,
+        author: str = "",
+    ) -> Dict[str, Any]:
+        clean_body = (body or "").strip()
+        if not clean_body:
+            raise ValueError("Inserisci un commento.")
+        ident = self._current_author_identity(author)
+        now_dt = _utc_now()
+        now_iso = _utc_iso(now_dt)
+        cid = uuid.uuid4().hex[:8]
+        fn = f"comment_{sanitize_filename(post_id)}_{now_dt.strftime('%Y%m%dT%H%M%SZ')}_{cid}.json"
+        payload = {
+            "id": cid,
+            "post_id": post_id,
+            "channel_id": channel_id,
+            "body": clean_body,
+            "author_name": ident["name"],
+            "author_email": ident["email"],
+            "created_at_utc": now_iso,
+        }
+        self._write_channel_json(group_rec, channel_id, fn, payload, interactive=True)
+        self._touch_channel_activity(group_rec, channel_id, now_iso)
+        return payload
+
+    def toggle_pin_post(
+        self,
+        group_rec: Dict[str, Any],
+        channel_id: str,
+        post_id: str,
+        author: str = "",
+    ) -> Dict[str, Any]:
+        manifest = self.read_group_manifest(group_rec)
+        if not self.is_admin(group_rec, manifest, author=author):
+            raise PermissionError("Solo un Amministratore può fissare un post.")
+        for fn, data in self._list_channel_jsons(group_rec, channel_id, prefix="post_", interactive=True):
+            if str(data.get("id") or os.path.splitext(fn)[0]) == post_id:
+                updated = dict(data)
+                updated["is_pinned"] = not bool(data.get("is_pinned"))
+                updated["updated_at_utc"] = _utc_iso()
+                self._write_channel_json(group_rec, channel_id, fn, updated, interactive=True)
+                return updated
+        raise ValueError("Post non trovato.")
+
+    def delete_channel_post(
+        self,
+        group_rec: Dict[str, Any],
+        channel_id: str,
+        post_id: str,
+        author: str = "",
+    ) -> bool:
+        manifest = self.read_group_manifest(group_rec)
+        entries = self._list_channel_jsons(group_rec, channel_id, interactive=True)
+        target_fn = ""
+        target_data: Optional[Dict[str, Any]] = None
+        for fn, data in entries:
+            if fn.startswith("post_") and str(data.get("id") or os.path.splitext(fn)[0]) == post_id:
+                target_fn = fn
+                target_data = data
+                break
+        if target_data is None:
+            return False
+        if not self._can_delete_channel_entry(group_rec, manifest, target_data, author=author):
+            raise PermissionError("Non hai il permesso di eliminare questo post.")
+        self._delete_channel_json(group_rec, channel_id, target_fn, interactive=True)
+        safe_pid = sanitize_filename(post_id)
+        for fn, data in entries:
+            if fn.startswith(f"comment_{safe_pid}_") or (fn.startswith("comment_") and str(data.get("post_id") or "") == post_id):
+                self._delete_channel_json(group_rec, channel_id, fn, interactive=True)
+        return True
+
+    # ------------------------------------------------------------------
+    # CANALE ORARI & SCADENZE (schedule)
+    # ------------------------------------------------------------------
+    def list_channel_schedule(self, group_rec: Dict[str, Any], channel_id: str) -> List[Dict[str, Any]]:
+        items: List[Dict[str, Any]] = []
+        for fn, data in self._list_channel_jsons(group_rec, channel_id, prefix="sched_", interactive=False):
+            obj = dict(data)
+            obj["id"] = str(obj.get("id") or os.path.splitext(fn)[0])
+            obj["_filename"] = fn
+            items.append(obj)
+        items.sort(
+            key=lambda x: (
+                0 if x.get("entry_type") == "recurring" else 1,
+                int(x.get("weekday", 0)) if x.get("entry_type") == "recurring" else 99,
+                str(x.get("date_str") or "9999-99-99"),
+                str(x.get("start_time") or "09:00"),
+            )
+        )
+        return items
+
+    def add_schedule_item(
+        self,
+        group_rec: Dict[str, Any],
+        channel_id: str,
+        title: str,
+        entry_type: str = "recurring",
+        weekday: int = 0,
+        date_str: str = "",
+        start_time: str = "09:00",
+        duration_minutes: int = 60,
+        location: str = "",
+        notes: str = "",
+        author: str = "",
+    ) -> Dict[str, Any]:
+        manifest = self.read_group_manifest(group_rec)
+        ch = self._find_channel_in_manifest(manifest, channel_id)
+        if ch is None:
+            raise ValueError("Canale non trovato.")
+        if not self.can_write_channel(group_rec, ch, manifest=manifest, author=author):
+            raise PermissionError("Solo gli Amministratori possono aggiungere orari in questo canale.")
+        clean_title = (title or "").strip()
+        if not clean_title:
+            raise ValueError("Inserisci un titolo per l'impegno o la lezione.")
+        etype = "deadline" if (entry_type or "").strip().lower() == "deadline" else "recurring"
+        ident = self._current_author_identity(author)
+        now_dt = _utc_now()
+        now_iso = _utc_iso(now_dt)
+        iid = uuid.uuid4().hex[:10]
+        fn = f"sched_{now_dt.strftime('%Y%m%dT%H%M%SZ')}_{iid}.json"
+        payload = {
+            "id": iid,
+            "channel_id": channel_id,
+            "title": clean_title,
+            "entry_type": etype,
+            "weekday": max(0, min(6, int(weekday or 0))),
+            "date_str": (date_str or "").strip(),
+            "start_time": (start_time or "09:00").strip(),
+            "duration_minutes": max(15, min(720, int(duration_minutes or 60))),
+            "location": (location or "").strip(),
+            "notes": (notes or "").strip(),
+            "author_name": ident["name"],
+            "author_email": ident["email"],
+            "created_at_utc": now_iso,
+        }
+        self._write_channel_json(group_rec, channel_id, fn, payload, interactive=True)
+        self._touch_channel_activity(group_rec, channel_id, now_iso)
+        payload["_filename"] = fn
+        return payload
+
+    def delete_schedule_item(
+        self,
+        group_rec: Dict[str, Any],
+        channel_id: str,
+        item_id: str,
+        author: str = "",
+    ) -> bool:
+        manifest = self.read_group_manifest(group_rec)
+        for fn, data in self._list_channel_jsons(group_rec, channel_id, prefix="sched_", interactive=True):
+            if str(data.get("id") or os.path.splitext(fn)[0]) == item_id:
+                if not self._can_delete_channel_entry(group_rec, manifest, data, author=author):
+                    raise PermissionError("Non hai il permesso di eliminare questa voce.")
+                return self._delete_channel_json(group_rec, channel_id, fn, interactive=True)
+        return False
+
+    # ------------------------------------------------------------------
+    # CANALE FONTI & MATERIALI (resources)
+    # ------------------------------------------------------------------
+    def list_channel_resources(self, group_rec: Dict[str, Any], channel_id: str) -> List[Dict[str, Any]]:
+        items: List[Dict[str, Any]] = []
+        for fn, data in self._list_channel_jsons(group_rec, channel_id, prefix="res_", interactive=False):
+            obj = dict(data)
+            obj["id"] = str(obj.get("id") or os.path.splitext(fn)[0])
+            obj["_filename"] = fn
+            items.append(obj)
+        items.sort(key=lambda x: str(x.get("created_at_utc") or ""), reverse=True)
+        return items
+
+    def add_resource_item(
+        self,
+        group_rec: Dict[str, Any],
+        channel_id: str,
+        title: str,
+        url: str,
+        category: str = "Link Web",
+        description: str = "",
+        author: str = "",
+    ) -> Dict[str, Any]:
+        manifest = self.read_group_manifest(group_rec)
+        ch = self._find_channel_in_manifest(manifest, channel_id)
+        if ch is None:
+            raise ValueError("Canale non trovato.")
+        if not self.can_write_channel(group_rec, ch, manifest=manifest, author=author):
+            raise PermissionError("Solo gli Amministratori possono aggiungere fonti in questo canale.")
+        clean_title = (title or "").strip()
+        clean_url = (url or "").strip()
+        if not clean_title and not clean_url:
+            raise ValueError("Inserisci un titolo o un link/percorso per la fonte.")
+        ident = self._current_author_identity(author)
+        now_dt = _utc_now()
+        now_iso = _utc_iso(now_dt)
+        rid = uuid.uuid4().hex[:10]
+        fn = f"res_{now_dt.strftime('%Y%m%dT%H%M%SZ')}_{rid}.json"
+        payload = {
+            "id": rid,
+            "channel_id": channel_id,
+            "title": clean_title or clean_url,
+            "url": clean_url,
+            "category": (category or "Link Web").strip() or "Link Web",
+            "description": (description or "").strip(),
+            "author_name": ident["name"],
+            "author_email": ident["email"],
+            "created_at_utc": now_iso,
+        }
+        self._write_channel_json(group_rec, channel_id, fn, payload, interactive=True)
+        self._touch_channel_activity(group_rec, channel_id, now_iso)
+        payload["_filename"] = fn
+        return payload
+
+    def delete_resource_item(
+        self,
+        group_rec: Dict[str, Any],
+        channel_id: str,
+        item_id: str,
+        author: str = "",
+    ) -> bool:
+        manifest = self.read_group_manifest(group_rec)
+        for fn, data in self._list_channel_jsons(group_rec, channel_id, prefix="res_", interactive=True):
+            if str(data.get("id") or os.path.splitext(fn)[0]) == item_id:
+                if not self._can_delete_channel_entry(group_rec, manifest, data, author=author):
+                    raise PermissionError("Non hai il permesso di eliminare questa fonte.")
+                return self._delete_channel_json(group_rec, channel_id, fn, interactive=True)
+        return False
 
     def list_group_notes(self, group_rec: Dict[str, Any], current_author: str = "") -> List[Dict[str, Any]]:
         results: List[Dict[str, Any]] = []
@@ -1723,6 +2863,7 @@ class FlowGroupsManager:
         return {
             "group_id": group_rec.get("id"),
             "group_name": group_rec.get("group_name") or manifest.get("group_name") or "Gruppo",
+            "preset": manifest.get("preset") or DEFAULT_GROUP_PRESET,
             "color": manifest.get("color") or DEFAULT_GROUP_COLOR,
             "mode": "local" if lpath else "drive",
             "source": lpath or (group_rec.get("drive_folder_id") or ""),
@@ -1733,6 +2874,8 @@ class FlowGroupsManager:
             "is_admin": (cur_role == "admin"),
             "can_set_maintenance": self.can_set_maintenance(group_rec, manifest=manifest, author=current_author),
             "subjects": sorted(subj_set) or ["Generale"],
+            "categories": list(manifest.get("categories") or []),
+            "channels": list(manifest.get("channels") or []),
             "notes": notes,
             "active_locks": active_locks,
             "updated_at_utc": manifest.get("updated_at_utc") or "",
@@ -1758,4 +2901,213 @@ class FlowGroupsManager:
         return (title, body)
 
 
+class GroupSidebarStateManager:
+    """Gestore locale (per-utente, su SQLite) dello stato Smart Accordion della sidebar gruppi."""
+
+    SETTINGS_KEY = "flowgroups_sidebar_state"
+    MAX_EXPANDED_NON_GENERAL = 2
+    AUTO_COLLAPSE_INACTIVE_DAYS = 10
+
+    def __init__(
+        self,
+        storage_getter: Optional[Callable[[str, str], str]] = None,
+        storage_setter: Optional[Callable[[str, str], None]] = None,
+    ):
+        self._getter = storage_getter or (lambda k, d="": db.get_setting(k, d))
+        self._setter = storage_setter or (lambda k, v: db.set_setting(k, v))
+
+    def _load_all(self) -> Dict[str, Any]:
+        try:
+            raw = self._getter(self.SETTINGS_KEY, "") or ""
+            if raw:
+                data = json.loads(raw)
+                if isinstance(data, dict):
+                    return data
+        except Exception:
+            pass
+        return {}
+
+    def _save_all(self, data: Dict[str, Any]) -> None:
+        try:
+            self._setter(self.SETTINGS_KEY, json.dumps(data, ensure_ascii=False))
+        except Exception:
+            pass
+
+    def get_group_state(self, group_id: int) -> Dict[str, Any]:
+        all_s = self._load_all()
+        gkey = str(int(group_id))
+        gs = all_s.get(gkey)
+        if not isinstance(gs, dict):
+            gs = {}
+        return {
+            "expanded": list(gs.get("expanded") or []),
+            "collapsed_general": list(gs.get("collapsed_general") or []),
+            "pinned": list(gs.get("pinned") or []),
+            "last_opened": dict(gs.get("last_opened") or {}),
+            "last_seen_utc": dict(gs.get("last_seen_utc") or {}),
+        }
+
+    def _save_group_state(self, group_id: int, gs: Dict[str, Any]) -> None:
+        all_s = self._load_all()
+        all_s[str(int(group_id))] = gs
+        self._save_all(all_s)
+
+    def is_pinned(self, group_id: int, category_id: str) -> bool:
+        gs = self.get_group_state(group_id)
+        return category_id in gs["pinned"]
+
+    def is_expanded(self, group_id: int, category_id: str, is_general: bool) -> bool:
+        gs = self.get_group_state(group_id)
+        if is_general:
+            return category_id not in gs["collapsed_general"]
+        return category_id in gs["expanded"] or category_id in gs["pinned"]
+
+    def toggle_pin_category(self, group_id: int, category_id: str) -> bool:
+        gs = self.get_group_state(group_id)
+        pinned = list(gs["pinned"])
+        if category_id in pinned:
+            pinned.remove(category_id)
+            now_pinned = False
+        else:
+            pinned.append(category_id)
+            if category_id not in gs["expanded"]:
+                gs["expanded"].append(category_id)
+            gs["last_opened"][category_id] = _utc_iso()
+            now_pinned = True
+        gs["pinned"] = pinned
+        self._save_group_state(group_id, gs)
+        return now_pinned
+
+    def prune_stale_categories(
+        self,
+        group_id: int,
+        categories: List[Dict[str, Any]],
+        now_dt: Optional[datetime] = None,
+    ) -> List[str]:
+        now = now_dt or _utc_now()
+        gs = self.get_group_state(group_id)
+        cat_map = {str(c.get("id")): c for c in (categories or []) if isinstance(c, dict)}
+        pinned_set = set(gs["pinned"])
+        kept: List[str] = []
+        collapsed: List[str] = []
+        changed = False
+
+        for cid in gs["expanded"]:
+            c_meta = cat_map.get(cid)
+            if c_meta is None:
+                changed = True
+                continue
+            if c_meta.get("is_general") or cid in pinned_set:
+                kept.append(cid)
+                continue
+            opened_dt = _parse_utc_iso(str(gs["last_opened"].get(cid) or ""))
+            if opened_dt is not None and (now - opened_dt) >= timedelta(days=self.AUTO_COLLAPSE_INACTIVE_DAYS):
+                collapsed.append(cid)
+                changed = True
+            else:
+                kept.append(cid)
+
+        if changed:
+            gs["expanded"] = kept
+            self._save_group_state(group_id, gs)
+        return collapsed
+
+    def on_category_expanded(
+        self,
+        group_id: int,
+        category_id: str,
+        categories: List[Dict[str, Any]],
+        now_dt: Optional[datetime] = None,
+    ) -> List[str]:
+        now = now_dt or _utc_now()
+        now_iso = _utc_iso(now)
+        gs = self.get_group_state(group_id)
+        cat_map = {str(c.get("id")): c for c in (categories or []) if isinstance(c, dict)}
+        c_meta = cat_map.get(category_id) or {}
+
+        gs["last_opened"][category_id] = now_iso
+        gs["last_seen_utc"][category_id] = now_iso
+
+        if c_meta.get("is_general"):
+            if category_id in gs["collapsed_general"]:
+                gs["collapsed_general"].remove(category_id)
+            self._save_group_state(group_id, gs)
+            return []
+
+        if category_id not in gs["expanded"]:
+            gs["expanded"].append(category_id)
+
+        pinned_set = set(gs["pinned"])
+        active_lru_candidates = [
+            cid
+            for cid in gs["expanded"]
+            if cid != category_id
+            and cid not in pinned_set
+            and not bool((cat_map.get(cid) or {}).get("is_general"))
+        ]
+        # Conta anche category_id se non è pinnata
+        non_general_open = [
+            cid
+            for cid in gs["expanded"]
+            if cid not in pinned_set and not bool((cat_map.get(cid) or {}).get("is_general"))
+        ]
+        evicted: List[str] = []
+        if len(non_general_open) > self.MAX_EXPANDED_NON_GENERAL:
+            active_lru_candidates.sort(key=lambda cid: str(gs["last_opened"].get(cid) or ""))
+            need_drop = len(non_general_open) - self.MAX_EXPANDED_NON_GENERAL
+            for cid in active_lru_candidates[:need_drop]:
+                if cid in gs["expanded"]:
+                    gs["expanded"].remove(cid)
+                    evicted.append(cid)
+
+        self._save_group_state(group_id, gs)
+        return evicted
+
+    def on_category_collapsed(
+        self,
+        group_id: int,
+        category_id: str,
+        is_general: bool = False,
+    ) -> None:
+        gs = self.get_group_state(group_id)
+        if is_general:
+            if category_id not in gs["collapsed_general"]:
+                gs["collapsed_general"].append(category_id)
+        else:
+            if category_id in gs["expanded"]:
+                gs["expanded"].remove(category_id)
+        self._save_group_state(group_id, gs)
+
+    def mark_seen(
+        self,
+        group_id: int,
+        category_id: str,
+        channel_id: str = "",
+        now_dt: Optional[datetime] = None,
+    ) -> None:
+        now_iso = _utc_iso(now_dt or _utc_now())
+        gs = self.get_group_state(group_id)
+        if category_id:
+            gs["last_seen_utc"][category_id] = now_iso
+        if channel_id:
+            gs["last_seen_utc"][f"ch:{channel_id}"] = now_iso
+        self._save_group_state(group_id, gs)
+
+    def has_unseen_activity(
+        self,
+        group_id: int,
+        category_id: str,
+        latest_activity_utc: str,
+    ) -> bool:
+        latest_dt = _parse_utc_iso(latest_activity_utc or "")
+        if latest_dt is None:
+            return False
+        gs = self.get_group_state(group_id)
+        seen_dt = _parse_utc_iso(str(gs["last_seen_utc"].get(category_id) or ""))
+        if seen_dt is None:
+            return True
+        return latest_dt > seen_dt
+
+
 flow_groups = FlowGroupsManager()
+group_sidebar_state = GroupSidebarStateManager()
