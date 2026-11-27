@@ -28,8 +28,9 @@ from PyQt6.QtWidgets import (
 )
 
 from database import db
+from ui.icons import get_icon
 from ui.themes import _format_timestamp
-from ui.theme_widgets import ScrollList, _make_button, _make_card, _make_label
+from ui.theme_widgets import ScrollList, _make_button, _make_card, _make_empty_state, _make_label
 
 
 FLOWTIME_COLOR_PALETTE = [
@@ -880,24 +881,64 @@ class _ClickableLabel(QLabel):
 
 
 class FlowTimeTodoSidebar(QFrame):
-    """Colonna laterale destra (~208px) dedicata a To-Do senza orario e Note, raggruppati per giornata."""
+    """Colonna laterale destra (244px) dedicata a Impegni/Note e Scadenze & Esami."""
 
     date_selected = pyqtSignal(str)
     event_clicked = pyqtSignal(dict)
     note_clicked = pyqtSignal(int)
     todo_toggled = pyqtSignal(int)
     add_todo_requested = pyqtSignal(str)
+    add_deadline_requested = pyqtSignal()
+    delete_deadline_requested = pyqtSignal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("Card")
-        self.setFixedWidth(208)
+        self.setFixedWidth(244)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
         self._selected_date_str: str = dt_date.today().isoformat()
+        self._deadlines_count: int = 0
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(9, 10, 9, 8)
         layout.setSpacing(6)
+
+        # Switch compatto Impegni | Scadenze
+        seg_row = QHBoxLayout()
+        seg_row.setContentsMargins(0, 0, 0, 0)
+        seg_row.setSpacing(4)
+        self._tab_group = QButtonGroup(self)
+        self._tab_group.setExclusive(True)
+
+        self.todos_tab_btn = QPushButton("Impegni")
+        self.todos_tab_btn.setObjectName("FTSegmentBtn")
+        self.todos_tab_btn.setCheckable(True)
+        self.todos_tab_btn.setChecked(True)
+        self.todos_tab_btn.setMinimumHeight(28)
+        self.todos_tab_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.todos_tab_btn.clicked.connect(lambda: self.show_tab("todos"))
+        self._tab_group.addButton(self.todos_tab_btn, 0)
+        seg_row.addWidget(self.todos_tab_btn, 1)
+
+        self.deadlines_tab_btn = QPushButton("Scadenze")
+        self.deadlines_tab_btn.setObjectName("FTSegmentBtn")
+        self.deadlines_tab_btn.setCheckable(True)
+        self.deadlines_tab_btn.setMinimumHeight(28)
+        self.deadlines_tab_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.deadlines_tab_btn.clicked.connect(lambda: self.show_tab("deadlines"))
+        self._tab_group.addButton(self.deadlines_tab_btn, 1)
+        seg_row.addWidget(self.deadlines_tab_btn, 1)
+        layout.addLayout(seg_row)
+
+        self._stack = QStackedWidget(self)
+        layout.addWidget(self._stack, 1)
+
+        # Pagina 0: Impegni & Note
+        todos_page = QWidget()
+        todos_page.setStyleSheet("background: transparent;")
+        todos_lay = QVBoxLayout(todos_page)
+        todos_lay.setContentsMargins(0, 2, 0, 0)
+        todos_lay.setSpacing(6)
 
         hdr = QHBoxLayout()
         hdr.setSpacing(4)
@@ -910,13 +951,168 @@ class FlowTimeTodoSidebar(QFrame):
         add_btn.setToolTip("Aggiungi un impegno senza orario nella data selezionata")
         add_btn.clicked.connect(lambda: self.add_todo_requested.emit(self._selected_date_str))
         hdr.addWidget(add_btn)
-        layout.addLayout(hdr)
+        todos_lay.addLayout(hdr)
 
         self.summary_badge = _make_label("", "CardMeta")
-        layout.addWidget(self.summary_badge)
+        todos_lay.addWidget(self.summary_badge)
 
         self.scroll_list = ScrollList("Nessun impegno o nota nella settimana.")
-        layout.addWidget(self.scroll_list, 1)
+        todos_lay.addWidget(self.scroll_list, 1)
+        self._stack.addWidget(todos_page)
+
+        # Pagina 1: Scadenze & Esami
+        dl_page = QWidget()
+        dl_page.setStyleSheet("background: transparent;")
+        dl_lay = QVBoxLayout(dl_page)
+        dl_lay.setContentsMargins(0, 2, 0, 0)
+        dl_lay.setSpacing(6)
+
+        dl_hdr = QHBoxLayout()
+        dl_hdr.setSpacing(4)
+        dl_title = _make_label("🎯 Scadenze & Esami", "CardTitle")
+        dl_title.setStyleSheet("font-size: 13px; font-weight: 700; background: transparent;")
+        dl_hdr.addWidget(dl_title, 1)
+
+        dl_add_btn = _make_button("+ Nuova", "primary")
+        dl_add_btn.setStyleSheet("min-height: 24px; max-height: 24px; padding: 0 8px; font-size: 11px;")
+        dl_add_btn.setToolTip("Aggiungi una scadenza, consegna o esame")
+        dl_add_btn.clicked.connect(self.add_deadline_requested.emit)
+        dl_hdr.addWidget(dl_add_btn)
+        dl_lay.addLayout(dl_hdr)
+
+        self._deadlines_scroll = QScrollArea()
+        self._deadlines_scroll.setWidgetResizable(True)
+        self._deadlines_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._deadlines_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._deadlines_container = QWidget()
+        self._deadlines_container.setObjectName("TransparentContainer")
+        self._deadlines_container.setStyleSheet("QWidget#TransparentContainer { background: transparent; }")
+        self._deadlines_vbox = QVBoxLayout(self._deadlines_container)
+        self._deadlines_vbox.setContentsMargins(0, 0, 2, 4)
+        self._deadlines_vbox.setSpacing(8)
+        self._deadlines_vbox.addStretch(1)
+        self._deadlines_scroll.setWidget(self._deadlines_container)
+        dl_lay.addWidget(self._deadlines_scroll, 1)
+        self._stack.addWidget(dl_page)
+
+    def show_tab(self, tab_name: str):
+        idx = 1 if tab_name == "deadlines" else 0
+        self._stack.setCurrentIndex(idx)
+        self.todos_tab_btn.setChecked(idx == 0)
+        self.deadlines_tab_btn.setChecked(idx == 1)
+
+    def set_deadlines(self, deadlines: List[Dict[str, Any]], theme_key: str = "obsidian"):
+        while self._deadlines_vbox.count():
+            item = self._deadlines_vbox.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.hide()
+                w.deleteLater()
+
+        items = list(deadlines or [])
+        self._deadlines_count = len(items)
+        self.deadlines_tab_btn.setText(f"Scadenze ({len(items)})" if items else "Scadenze")
+
+        if not items:
+            empty = _make_empty_state(
+                "graduation",
+                "Nessuna scadenza",
+                "Aggiungi un esame, consegna o milestone per tenere il conto alla rovescia.",
+                shortcut_hint="+ Nuova",
+                theme_key=theme_key,
+            )
+            self._deadlines_vbox.addWidget(empty)
+            self._deadlines_vbox.addStretch(1)
+            return
+
+        today = dt_date.today()
+        for ex in items:
+            card = QFrame()
+            card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+            card.setStyleSheet(
+                "QFrame { background-color: rgba(148, 163, 184, 0.08); border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 9px; }"
+            )
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(9, 8, 9, 8)
+            cl.setSpacing(5)
+
+            top_r = QHBoxLayout()
+            top_r.setSpacing(6)
+            title_lbl = QLabel(str(ex.get("exam_title") or "Scadenza"))
+            title_lbl.setWordWrap(True)
+            title_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+            title_lbl.setStyleSheet("font-size: 12px; font-weight: 700; border: none; background: transparent;")
+            top_r.addWidget(title_lbl, 1)
+
+            try:
+                ex_d = dt_date.fromisoformat(str(ex.get("exam_date") or ""))
+                delta = (ex_d - today).days
+            except Exception:
+                delta = 0
+
+            if delta > 0:
+                badge_txt = f"-{delta} gg"
+                badge_col = "#EF4444" if delta <= 7 else ("#F59E0B" if delta <= 21 else "#6366F1")
+            elif delta == 0:
+                badge_txt = "Oggi!"
+                badge_col = "#EF4444"
+            else:
+                badge_txt = "Passato"
+                badge_col = "#64748B"
+
+            badge = QLabel(badge_txt)
+            badge.setStyleSheet(
+                f"background-color: {badge_col}; color: #FFFFFF; border-radius: 6px; padding: 2px 6px; font-size: 10px; font-weight: 700; border: none;"
+            )
+            top_r.addWidget(badge)
+
+            del_btn = QPushButton("✕")
+            del_btn.setFixedSize(22, 22)
+            del_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            del_btn.setToolTip("Rimuovi scadenza")
+            del_btn.setStyleSheet(
+                "QPushButton { background: transparent; border: none; color: #94A3B8; font-weight: 700; }"
+                "QPushButton:hover { color: #EF4444; }"
+            )
+            ex_id = int(ex["id"])
+            del_btn.clicked.connect(lambda _c=False, eid=ex_id: self.delete_deadline_requested.emit(eid))
+            top_r.addWidget(del_btn)
+            cl.addLayout(top_r)
+
+            cfu_val = int(ex.get("cfu") or 0)
+            focus_mins = int(ex.get("focus_minutes") or 0)
+            meta_parts = [
+                f"📁 {ex.get('subject_name') or 'Generale'}",
+                f"📅 {ex.get('exam_date') or ''}",
+            ]
+            if cfu_val > 0:
+                meta_parts.append(f"{cfu_val} CFU")
+            if focus_mins > 0:
+                focus_hrs = f"{focus_mins / 60.0:.1f}h" if focus_mins >= 60 else f"{focus_mins}m"
+                meta_parts.append(f"⏱️ {focus_hrs}")
+            meta_lbl = _make_label(" · ".join(meta_parts), "Muted")
+            meta_lbl.setWordWrap(True)
+            meta_lbl.setStyleSheet("font-size: 10.5px; border: none; background: transparent;")
+            cl.addWidget(meta_lbl)
+
+            total_n = int(ex.get("total_notes") or 0)
+            if total_n > 0:
+                studied_n = int(ex.get("studied_notes") or 0)
+                pct = int(round((studied_n / total_n) * 100))
+                pbar = QProgressBar()
+                pbar.setRange(0, 100)
+                pbar.setValue(pct)
+                pbar.setTextVisible(False)
+                pbar.setFixedHeight(6)
+                cl.addWidget(pbar)
+
+                prog_lbl = _make_label(f"Note completate: {studied_n}/{total_n} ({pct}%)", "Muted")
+                prog_lbl.setWordWrap(True)
+                prog_lbl.setStyleSheet("font-size: 10px; border: none; background: transparent;")
+                cl.addWidget(prog_lbl)
+
+            self._deadlines_vbox.addWidget(card)
+        self._deadlines_vbox.addStretch(1)
 
     def set_sidebar_data(
         self,
@@ -1734,8 +1930,9 @@ class FlowTimeWeekView(QFrame):
 class PomodoroRingWidget(QWidget):
     """Anello circolare QPainter per il Pomodoro Focus Timer adattato al tema attivo."""
 
-    def __init__(self, parent: Optional[QWidget] = None):
+    def __init__(self, parent: Optional[QWidget] = None, size: int = 196):
         super().__init__(parent)
+        self._ring_size: int = max(96, int(size))
         self._progress: float = 1.0  # 0.0 -> 1.0
         self._time_text: str = "25:00"
         self._mode_text: str = "FOCUS"
@@ -1743,7 +1940,7 @@ class PomodoroRingWidget(QWidget):
         self._track_color = QColor(148, 163, 184, 55)
         self._text_color = QColor("#F8FAFC")
         self._muted_color = QColor("#94A3B8")
-        self.setFixedSize(196, 196)
+        self.setFixedSize(self._ring_size, self._ring_size)
 
     def set_theme_colors(self, accent: str, track: str, text: str, muted: str):
         self._accent_color = QColor(accent or "#6366F1")
@@ -1762,40 +1959,185 @@ class PomodoroRingWidget(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        rect = QRectF(14, 14, self.width() - 28, self.height() - 28)
-        track_pen = QPen(self._track_color, 10.0)
+        sz = float(self._ring_size)
+        pad = float(max(10, int(sz * 0.075)))
+        stroke_w = max(6.0, sz * 0.052)
+        rect = QRectF(pad, pad, max(20.0, self.width() - 2.0 * pad), max(20.0, self.height() - 2.0 * pad))
+
+        track_pen = QPen(self._track_color, stroke_w)
         track_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         p.setPen(track_pen)
         p.drawEllipse(rect)
 
         if self._progress > 0.001:
-            arc_pen = QPen(self._accent_color, 10.0)
+            arc_pen = QPen(self._accent_color, stroke_w)
             arc_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             p.setPen(arc_pen)
             span_angle = int(-self._progress * 360 * 16)
             p.drawArc(rect, 90 * 16, span_angle)
 
+        time_pt = max(16, int(round(sz * 0.135)))
+        mode_off = int(round(sz * 0.175))
+        time_off = int(round(sz * 0.05))
+
         p.setPen(QPen(self._text_color))
         tf = QFont(self.font())
-        tf.setPointSize(26)
+        tf.setPointSize(time_pt)
         tf.setWeight(QFont.Weight.Bold)
         p.setFont(tf)
-        p.drawText(rect.adjusted(0, -10, 0, -10), Qt.AlignmentFlag.AlignCenter, self._time_text)
+        p.drawText(rect.adjusted(0, -time_off, 0, -time_off), Qt.AlignmentFlag.AlignCenter, self._time_text)
 
         p.setPen(QPen(self._muted_color))
         mf = QFont(self.font())
-        mf.setPointSize(9)
+        mf.setPointSize(max(8, int(round(sz * 0.048))))
         mf.setWeight(QFont.Weight.DemiBold)
         p.setFont(mf)
-        p.drawText(rect.adjusted(0, 34, 0, 34), Qt.AlignmentFlag.AlignCenter, self._mode_text)
+        p.drawText(rect.adjusted(0, mode_off, 0, mode_off), Qt.AlignmentFlag.AlignCenter, self._mode_text)
+
+
+class PomodoroPopover(QFrame):
+    """Mini-popover leggero ancorato alla Top Bar per gestire Pomodoro Focus senza cambiare vista."""
+
+    presetRequested = pyqtSignal(int, int)
+    toggleRunRequested = pyqtSignal()
+    resetRequested = pyqtSignal()
+    toggleModeRequested = pyqtSignal()
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.setWindowFlags(Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        self.setObjectName("PomodoroPopover")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setFixedWidth(308)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(14, 12, 14, 12)
+        root.setSpacing(9)
+
+        hdr = QHBoxLayout()
+        hdr.setSpacing(6)
+        self._title_lbl = QLabel("Pomodoro Focus")
+        self._title_lbl.setStyleSheet("font-size: 13.5px; font-weight: 700; background: transparent;")
+        hdr.addWidget(self._title_lbl, 1)
+
+        self.mode_switch_btn = _make_button("☕ Pausa")
+        self.mode_switch_btn.setMinimumHeight(26)
+        self.mode_switch_btn.setStyleSheet("min-height: 26px; padding: 0 10px; font-size: 11px;")
+        self.mode_switch_btn.setToolTip("Passa manualmente tra modalità Focus e Pausa")
+        self.mode_switch_btn.clicked.connect(self.toggleModeRequested.emit)
+        hdr.addWidget(self.mode_switch_btn)
+        root.addLayout(hdr)
+
+        ring_row = QHBoxLayout()
+        ring_row.addStretch(1)
+        self.ring = PomodoroRingWidget(self, size=132)
+        ring_row.addWidget(self.ring)
+        ring_row.addStretch(1)
+        root.addLayout(ring_row)
+
+        self.subject_combo = QComboBox()
+        self.subject_combo.setMinimumHeight(34)
+        self.subject_combo.setToolTip("Contesto o materia su cui tracciare la sessione")
+        root.addWidget(self.subject_combo)
+
+        preset_row = QHBoxLayout()
+        preset_row.setSpacing(5)
+        btn_25 = _make_button("25/5")
+        btn_25.setMinimumHeight(30)
+        btn_25.setStyleSheet("min-height: 30px; padding: 0 8px; font-size: 11px;")
+        btn_25.clicked.connect(lambda: self.presetRequested.emit(25, 5))
+        preset_row.addWidget(btn_25)
+
+        btn_50 = _make_button("50/10")
+        btn_50.setMinimumHeight(30)
+        btn_50.setStyleSheet("min-height: 30px; padding: 0 8px; font-size: 11px;")
+        btn_50.clicked.connect(lambda: self.presetRequested.emit(50, 10))
+        preset_row.addWidget(btn_50)
+
+        self.custom_focus_spin = QSpinBox()
+        self.custom_focus_spin.setRange(1, 180)
+        self.custom_focus_spin.setValue(25)
+        self.custom_focus_spin.setSuffix("m")
+        self.custom_focus_spin.setMinimumHeight(30)
+        self.custom_focus_spin.setToolTip("Minuti Focus")
+        preset_row.addWidget(self.custom_focus_spin, 1)
+
+        self.custom_break_spin = QSpinBox()
+        self.custom_break_spin.setRange(1, 60)
+        self.custom_break_spin.setValue(5)
+        self.custom_break_spin.setSuffix("m")
+        self.custom_break_spin.setMinimumHeight(30)
+        self.custom_break_spin.setToolTip("Minuti Pausa")
+        preset_row.addWidget(self.custom_break_spin, 1)
+
+        btn_apply = _make_button("Applica")
+        btn_apply.setMinimumHeight(30)
+        btn_apply.setStyleSheet("min-height: 30px; padding: 0 8px; font-size: 11px;")
+        btn_apply.clicked.connect(
+            lambda: self.presetRequested.emit(
+                int(self.custom_focus_spin.value()),
+                int(self.custom_break_spin.value()),
+            )
+        )
+        preset_row.addWidget(btn_apply)
+        root.addLayout(preset_row)
+
+        ctrl_row = QHBoxLayout()
+        ctrl_row.setSpacing(8)
+        self.start_btn = _make_button("▶ Avvia", "primary")
+        self.start_btn.setMinimumHeight(34)
+        self.start_btn.clicked.connect(self.toggleRunRequested.emit)
+        ctrl_row.addWidget(self.start_btn, 1)
+
+        self.reset_btn = _make_button("↺ Reset")
+        self.reset_btn.setMinimumHeight(34)
+        self.reset_btn.clicked.connect(self.resetRequested.emit)
+        ctrl_row.addWidget(self.reset_btn)
+        root.addLayout(ctrl_row)
+
+        self.weekly_summary_lbl = _make_label("Settimana: nessuna sessione registrata", "Muted", wrap=True)
+        self.weekly_summary_lbl.setStyleSheet("font-size: 11px; background: transparent;")
+        root.addWidget(self.weekly_summary_lbl)
+
+    def set_theme(self, palette: Dict[str, str], is_dark: bool, reading_mode: bool = False):
+        p = dict(palette or {})
+        bg = p.get("dialog_bg") or p.get("card_bg") or ("#111827" if is_dark else "#FFFFFF")
+        bd = p.get("card_border") or p.get("border") or ("#334155" if is_dark else "#CBD5E1")
+        fg = p.get("title") or p.get("text") or ("#F8FAFC" if is_dark else "#0F172A")
+        accent = p.get("accent") or p.get("nav_checked_border") or "#6366F1"
+        muted = p.get("muted") or "#94A3B8"
+        text_col = p.get("title") if is_dark or reading_mode else (p.get("card_body") or fg)
+        self.setStyleSheet(
+            f"QFrame#PomodoroPopover {{ background-color: {bg}; border: 1px solid {bd}; border-radius: 12px; }}"
+        )
+        self._title_lbl.setStyleSheet(
+            f"font-size: 13.5px; font-weight: 700; color: {fg}; background: transparent;"
+        )
+        self.ring.set_theme_colors(accent, bd, text_col, muted)
+
+    def set_weekly_summary(self, text: str):
+        self.weekly_summary_lbl.setText(text or "Settimana: nessuna sessione registrata")
+
+    def show_below(self, anchor: QWidget):
+        self.adjustSize()
+        pos = anchor.mapToGlobal(QPoint(anchor.width() - self.width(), anchor.height() + 6))
+        screen = QApplication.screenAt(pos) or QApplication.primaryScreen()
+        if screen is not None:
+            geo = screen.availableGeometry()
+            x = max(geo.left() + 8, min(pos.x(), geo.right() - self.width() - 8))
+            y = max(geo.top() + 8, min(pos.y(), geo.bottom() - self.height() - 8))
+            pos = QPoint(x, y)
+        self.move(pos)
+        self.show()
+        self.raise_()
 
 
 class ExamAddDialog(QDialog):
-    """Dialogo compatto per aggiungere un appello d'esame collegato a una materia."""
+    """Dialogo compatto per aggiungere una scadenza o un appello d'esame collegato opzionalmente a una cartella."""
 
     def __init__(self, folders: List[Dict[str, Any]], parent: Optional[QWidget] = None):
         super().__init__(parent)
-        self.setWindowTitle("🎓 Aggiungi Esame (Exam Countdown)")
+        self.setWindowTitle("Scadenza / Esame")
         self.setMinimumWidth(420)
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
 
@@ -1803,7 +2145,7 @@ class ExamAddDialog(QDialog):
         lay.setContentsMargins(16, 16, 16, 16)
         lay.setSpacing(10)
 
-        lay.addWidget(_make_label("Materia / Cartella FlowNotes", "CardMeta"))
+        lay.addWidget(_make_label("Cartella / Contesto (opz.)", "CardMeta"))
         self.subject_combo = QComboBox()
         self.subject_combo.setMinimumHeight(36)
         self.subject_combo.addItem("Generale", None)
@@ -1812,16 +2154,16 @@ class ExamAddDialog(QDialog):
                 self.subject_combo.addItem(f"📁 {f['name']}", int(f["id"]))
         lay.addWidget(self.subject_combo)
 
-        lay.addWidget(_make_label("Nome Esame", "CardMeta"))
+        lay.addWidget(_make_label("Titolo Scadenza o Esame", "CardMeta"))
         self.title_edit = QLineEdit()
         self.title_edit.setMinimumHeight(36)
-        self.title_edit.setPlaceholderText("Es. Analisi Matematica I — Scritto")
+        self.title_edit.setPlaceholderText("Es. Analisi II — Scritto oppure Consegna Progetto")
         lay.addWidget(self.title_edit)
 
         row = QHBoxLayout()
         row.setSpacing(10)
         left_col = QVBoxLayout()
-        left_col.addWidget(_make_label("Data Appello", "CardMeta"))
+        left_col.addWidget(_make_label("Data Scadenza / Appello", "CardMeta"))
         self.date_edit = QDateEdit(QDate.currentDate().addDays(30))
         self.date_edit.setMinimumHeight(36)
         self.date_edit.setCalendarPopup(True)
@@ -1830,11 +2172,12 @@ class ExamAddDialog(QDialog):
         row.addLayout(left_col, 2)
 
         right_col = QVBoxLayout()
-        right_col.addWidget(_make_label("CFU", "CardMeta"))
+        right_col.addWidget(_make_label("CFU (opz.)", "CardMeta"))
         self.cfu_spin = QSpinBox()
         self.cfu_spin.setMinimumHeight(36)
-        self.cfu_spin.setRange(1, 30)
-        self.cfu_spin.setValue(9)
+        self.cfu_spin.setRange(0, 30)
+        self.cfu_spin.setValue(0)
+        self.cfu_spin.setSpecialValueText("—")
         right_col.addWidget(self.cfu_spin)
         row.addLayout(right_col, 1)
         lay.addLayout(row)
@@ -1845,14 +2188,14 @@ class ExamAddDialog(QDialog):
         cancel_btn.clicked.connect(self.reject)
         btns.addWidget(cancel_btn)
 
-        save_btn = _make_button("💾 Salva Esame", "primary")
+        save_btn = _make_button("Salva Scadenza", "primary")
         save_btn.clicked.connect(self._on_save)
         btns.addWidget(save_btn)
         lay.addLayout(btns)
 
     def _on_save(self):
         if not self.title_edit.text().strip():
-            QMessageBox.warning(self, "Nome mancante", "Inserisci il nome dell'esame.")
+            QMessageBox.warning(self, "Titolo mancante", "Inserisci un titolo per la scadenza o l'esame.")
             return
         self.accept()
 

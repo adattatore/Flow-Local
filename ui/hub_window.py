@@ -130,7 +130,7 @@ from ui.orb_radial_menu import (
     TopOrbAnchorWidget,
     WORLD_BY_KEY,
 )
-from ui.icons import get_icon, get_pixmap, apply_win11_titlebar
+from ui.icons import get_icon, get_pixmap, apply_win11_titlebar, resolve_icon_color
 from ui.flownotes_ribbon import FlowNotesRibbonWidget
 from ui.floating_whis_chat import FloatingWhisChat
 from ui.settings_dialog import HubSettingsDialog, GeminiKeyGuideDialog, GEMINI_AISTUDIO_URL
@@ -163,6 +163,7 @@ from ui.flowtime_widgets import (
     FlowTimeTodoSidebar,
     FlowTimeDayTimeline,
     FlowTimeWeekView,
+    PomodoroPopover,
     PomodoroRingWidget,
     ExamAddDialog,
 )
@@ -591,7 +592,6 @@ class FlowLocalHub(QMainWindow):
                 1: 0,   # FlowNotes: Quaderno
                 2: 1,   # FlowNotes: Flashcard
                 3: 2,   # FlowNotes: Grafo
-                8: 3,   # FlowNotes: Focus & Esami
                 7: 10,  # FlowTime: Calendario
                 0: 20,  # FlowType: Trascrizione
                 5: 21,  # FlowType: Dizionario & Snippet
@@ -608,7 +608,7 @@ class FlowLocalHub(QMainWindow):
         self.pages.addWidget(self._build_dictionary_page())           # Index 5: 📖 Dizionario & Snippet
         self.pages.addWidget(self._build_styles_page())               # Index 6: ⚙️ Stili & Prompt
         self.pages.addWidget(self._build_flowtime_page())             # Index 7: 🗓️ FlowTime
-        self.pages.addWidget(self._build_flowstudy_focus_page())      # Index 8: 📓 FlowNotes - Focus & Esami
+        self.pages.addWidget(QWidget())                               # Index 8: Slot legacy (reindirizzato a FlowTime Scadenze)
         self.pages.currentChanged.connect(self._sync_top_nav_state)
         main_layout.addWidget(self.pages, 1)
 
@@ -649,6 +649,10 @@ class FlowLocalHub(QMainWindow):
         self.floating_whis.replaceSelectionRequested.connect(self._on_floating_whis_replace_selection)
         self.floating_whis.calendarDataChanged.connect(self._refresh_flowtime_page)
         self.floating_whis.noteDataChanged.connect(self._refresh_notekeeper)
+
+        self._refresh_pomo_subjects()
+        self._update_pomo_ui()
+        self._refresh_weekly_study_summary()
 
         self._active_world_key = "notes"
         self._on_nav_clicked(1)
@@ -699,17 +703,30 @@ class FlowLocalHub(QMainWindow):
         right_row.setSpacing(6)
         right_row.addStretch(1)
 
-        # Mini-pillola Pomodoro attiva in background (visibile solo quando in corso / in pausa)
-        self.pomo_top_pill = ThemedPushButton(" 25:00")
+        # Icona / Mini-pillola Pomodoro ambient nella Top Bar (sempre visibile, click apre popover)
+        self.pomo_top_pill = ThemedPushButton("")
         self.pomo_top_pill.setObjectName("FilterPill")
-        self.pomo_top_pill.setIcon(get_icon("clock", theme_key=self._current_theme, role="accent", size=13))
-        self.pomo_top_pill.setIconSize(QSize(13, 13))
+        self.pomo_top_pill.setIcon(get_icon("clock", theme_key=self._current_theme, role="subtitle", size=14))
+        self.pomo_top_pill.setIconSize(QSize(14, 14))
         self.pomo_top_pill.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.pomo_top_pill.setToolTip("Pomodoro attivo — Clicca per aprire Focus & Esami in FlowNotes")
-        self.pomo_top_pill.setStyleSheet("padding: 0 10px; font-size: 11px; min-height: 26px; font-weight: 600;")
-        self.pomo_top_pill.clicked.connect(self._jump_to_flowtime_focus)
-        self.pomo_top_pill.hide()
+        self.pomo_top_pill.setToolTip("Timer Pomodoro — Avvia una sessione Focus senza lasciare la pagina")
+        self.pomo_top_pill.setStyleSheet("padding: 0 8px; font-size: 11px; min-height: 26px; font-weight: 600;")
+        self.pomo_top_pill.clicked.connect(self._toggle_pomo_popover)
         right_row.addWidget(self.pomo_top_pill)
+
+        self.pomo_popover = PomodoroPopover(parent=self)
+        self.pomo_popover.set_theme(self._active_palette(), self._active_is_dark(), self._reading_mode)
+        self.pomo_popover.presetRequested.connect(self._set_pomo_preset)
+        self.pomo_popover.toggleRunRequested.connect(self._toggle_pomo_running)
+        self.pomo_popover.resetRequested.connect(self._reset_pomo)
+        self.pomo_popover.toggleModeRequested.connect(self._toggle_pomo_mode)
+
+        self.pomo_ring = self.pomo_popover.ring
+        self.pomo_subject_combo = self.pomo_popover.subject_combo
+        self.pomo_start_btn = self.pomo_popover.start_btn
+        self.pomo_mode_switch_btn = self.pomo_popover.mode_switch_btn
+        self.pomo_custom_focus_spin = self.pomo_popover.custom_focus_spin
+        self.pomo_custom_break_spin = self.pomo_popover.custom_break_spin
 
         self.spotify_bar = SpotifyMiniBar(self)
         self.spotify_bar.set_theme_mode(self._active_is_dark())
@@ -944,7 +961,7 @@ class FlowLocalHub(QMainWindow):
         if hasattr(self, "flowtype_subbar"):
             self.flowtype_subbar.setVisible(page_idx in (0, 5, 6))
 
-        if page_idx in (1, 2, 3, 8):
+        if page_idx in (1, 2, 3):
             world_key = "notes"
         elif page_idx == 7:
             world_key = "calendar"
@@ -974,6 +991,7 @@ class FlowLocalHub(QMainWindow):
             self.fn_focus_view_btns[page_idx].setChecked(True)
         if hasattr(self, "nk_group_rail"):
             self.nk_group_rail.set_graph_active(page_idx == 3)
+            self.nk_group_rail.set_flashcards_active(page_idx == 2)
 
     def _set_theme(self, theme_key: str):
         if theme_key not in _THEME_PALETTES or theme_key == self._current_theme:
@@ -1142,7 +1160,9 @@ class FlowLocalHub(QMainWindow):
             self._refresh_notekeeper()
         if hasattr(self, "ft_calendar"):
             self._refresh_flowtime_page()
-        if hasattr(self, "pomo_ring"):
+        if hasattr(self, "pomo_popover"):
+            self.pomo_popover.set_theme(self._active_palette(), self._active_is_dark(), self._reading_mode)
+        elif hasattr(self, "pomo_ring"):
             p = self._active_palette()
             self.pomo_ring.set_theme_colors(
                 p.get("accent") or p.get("nav_checked_border") or "#6366F1",
@@ -1207,11 +1227,18 @@ class FlowLocalHub(QMainWindow):
                 w.setIconSize(QSize(size, size))
         self._refresh_system_status_pill()
         self._refresh_whats_new_badge()
+        self._update_pomo_ui()
 
     def _on_nav_clicked(self, page_idx: int):
+        open_deadlines_tab = False
+        if page_idx == 8:
+            page_idx = 7
+            open_deadlines_tab = True
         self.pages.setCurrentIndex(page_idx)
         self._sync_top_nav_state(page_idx)
         self._refresh_current_page()
+        if open_deadlines_tab and hasattr(self, "ft_todo_sidebar"):
+            self.ft_todo_sidebar.show_tab("deadlines")
 
     def _refresh_current_page(self):
         idx = self.pages.currentIndex() if hasattr(self, "pages") else 0
@@ -1233,10 +1260,6 @@ class FlowLocalHub(QMainWindow):
         elif idx == 7:
             self._refresh_flowtime_page()
             self._periodic_google_calendar_sync()
-        elif idx == 8:
-            self._refresh_pomo_subjects()
-            self._refresh_weekly_study_summary()
-            self._refresh_exam_countdowns()
 
     @staticmethod
     def _make_page(title: str, subtitle: str) -> (QWidget, QVBoxLayout):
@@ -1837,7 +1860,9 @@ class FlowLocalHub(QMainWindow):
         self._refresh_system_status_pill()
         if hasattr(self, "ft_calendar"):
             self._refresh_flowtime_page()
-        if hasattr(self, "pomo_ring"):
+        if hasattr(self, "pomo_popover"):
+            self.pomo_popover.set_theme(self._active_palette(), self._active_is_dark(), self._reading_mode)
+        elif hasattr(self, "pomo_ring"):
             p = self._active_palette()
             self.pomo_ring.set_theme_colors(
                 p.get("accent") or p.get("nav_checked_border") or "#6366F1",
@@ -2128,6 +2153,27 @@ class FlowLocalHub(QMainWindow):
         setattr(self, store_attr, btn_map)
         return bar
 
+    def _build_back_to_notebook_bar(self, subtitle_hint: str = "") -> QWidget:
+        """Barra compatta con pulsante per tornare al Quaderno da Flashcard o Grafo."""
+        bar = QWidget()
+        bar.setStyleSheet("background: transparent;")
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(10)
+
+        back_btn = _make_button("← Torna al Quaderno", "ghost")
+        back_btn.setIcon(get_icon("notes", theme_key=self._current_theme, role="accent", size=14))
+        back_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        back_btn.setMinimumHeight(30)
+        back_btn.clicked.connect(lambda: self._on_nav_clicked(1))
+        lay.addWidget(back_btn)
+
+        if subtitle_hint:
+            hint_lbl = _make_label(subtitle_hint, "Muted")
+            lay.addWidget(hint_lbl)
+        lay.addStretch(1)
+        return bar
+
     def _build_flowstudy_notekeeper_page(self) -> QWidget:
         page = QWidget()
         page.setObjectName("Page")
@@ -2169,12 +2215,30 @@ class FlowLocalHub(QMainWindow):
         self.sbobina_progress_box.hide()
         main_vbox.addWidget(self.sbobina_progress_box)
 
-        # ---------------- LAYOUT FLOWNOTES A 2 COLONNE STILE NOTION + RAIL GRUPPI A DESTRA ----------------
+        # ---------------- LAYOUT FLOWNOTES CON RAIL GRUPPI A SINISTRA + SIDEBAR + EDITOR ----------------
         nk_container = QFrame()
         nk_container.setObjectName("NotekeeperContainer")
         nk_container_layout = QHBoxLayout(nk_container)
         nk_container_layout.setContentsMargins(0, 0, 0, 0)
         nk_container_layout.setSpacing(0)
+
+        self.nk_group_rail = GroupDiscordRail(
+            theme_key=self._current_theme,
+            is_dark=self._active_is_dark(),
+            parent=nk_container,
+        )
+        self.nk_group_rail.set_theme(self._current_theme, self._active_palette(), is_dark=self._active_is_dark())
+        self.nk_group_rail.workspaceSelected.connect(self._on_nk_workspace_selected)
+        self.nk_group_rail.graphRequested.connect(lambda: self._on_nav_clicked(3))
+        self.nk_group_rail.flashcardsRequested.connect(lambda: self._on_nav_clicked(2))
+        self.nk_group_rail.joinOrCreateRequested.connect(self._on_nk_join_or_create_group)
+        self.nk_group_rail.changeGroupColorRequested.connect(self._on_nk_change_group_color)
+        self.nk_group_rail.openGroupBoardRequested.connect(
+            lambda gid: self._open_group_board_in_pane(self._active_nk_pane(), gid, in_new_tab=True)
+        )
+        self.nk_group_rail.removeGroupRequested.connect(self._on_nk_remove_group)
+        self.nk_group_rail.nodeDroppedOnWorkspace.connect(self._on_nk_node_dropped_on_rail)
+        nk_container_layout.addWidget(self.nk_group_rail, 0)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setHandleWidth(2)
@@ -2191,11 +2255,22 @@ class FlowLocalHub(QMainWindow):
         col1_layout.setContentsMargins(10, 10, 10, 10)
         col1_layout.setSpacing(8)
 
-        # Switch Viste Studio in cima alla Sidebar + pulsante collasso
+        # Header contestuale workspace/gruppo in cima alla Sidebar + pulsante collasso
         col1_top_row = QHBoxLayout()
         col1_top_row.setContentsMargins(0, 0, 0, 0)
         col1_top_row.setSpacing(4)
-        col1_top_row.addWidget(self._build_flownotes_view_bar("fn_sidebar_view_btns", include_graph=False), 1)
+
+        self._nk_active_workspace_group_id: Optional[int] = None
+        self.nk_workspace_switcher = WorkspaceSwitcherButton(theme_key=self._current_theme, parent=col1)
+        self.nk_workspace_switcher.set_theme(self._current_theme, self._active_palette())
+        self.nk_workspace_switcher.workspaceSelected.connect(self._on_nk_workspace_selected)
+        self.nk_workspace_switcher.joinOrCreateRequested.connect(self._on_nk_join_or_create_group)
+        self.nk_workspace_switcher.removeGroupRequested.connect(self._on_nk_remove_group)
+        self.nk_workspace_switcher.openGroupBoardRequested.connect(
+            lambda gid: self._open_group_board_in_pane(self._active_nk_pane(), gid, in_new_tab=True)
+        )
+        self.nk_workspace_switcher.openGraphRequested.connect(lambda: self._on_nav_clicked(3))
+        col1_top_row.addWidget(self.nk_workspace_switcher, 1)
 
         self.nk_hide_col1_btn = _make_button("«")
         self.nk_hide_col1_btn.setObjectName("NKCollapseBtn")
@@ -2203,15 +2278,6 @@ class FlowLocalHub(QMainWindow):
         self.nk_hide_col1_btn.clicked.connect(lambda: self._hide_nk_col(0))
         col1_top_row.addWidget(self.nk_hide_col1_btn)
         col1_layout.addLayout(col1_top_row)
-
-        # Workspace Switcher borderless stile Notion (Quaderno Locale vs FlowGroups)
-        self._nk_active_workspace_group_id: Optional[int] = None
-        self.nk_workspace_switcher = WorkspaceSwitcherButton(theme_key=self._current_theme, parent=col1)
-        self.nk_workspace_switcher.set_theme(self._current_theme, self._active_palette())
-        self.nk_workspace_switcher.workspaceSelected.connect(self._on_nk_workspace_selected)
-        self.nk_workspace_switcher.joinOrCreateRequested.connect(self._on_nk_join_or_create_group)
-        self.nk_workspace_switcher.removeGroupRequested.connect(self._on_nk_remove_group)
-        col1_layout.addWidget(self.nk_workspace_switcher)
 
         # Riga unica: Ricerca (>=36px, fuori da QScrollArea) + Nuova Nota compatta + Filtro profilo/card
         search_action_row = QHBoxLayout()
@@ -2574,26 +2640,9 @@ class FlowLocalHub(QMainWindow):
                 handle.setCursor(Qt.CursorShape.SplitHCursor)
         splitter.splitterMoved.connect(lambda _pos, _idx: self._sync_nk_panel_toggles())
 
-        # Layout a 2 colonne di default: Sidebar Unica 260px + Editor Centrato + Rail Gruppi a destra
+        # Layout a 2 colonne di default: Rail Gruppi a sinistra + Sidebar Unica 260px + Editor Centrato
         splitter.setSizes([260, 0, 940])
         nk_container_layout.addWidget(splitter, 1)
-
-        self.nk_group_rail = GroupDiscordRail(
-            theme_key=self._current_theme,
-            is_dark=self._active_is_dark(),
-            parent=nk_container,
-        )
-        self.nk_group_rail.set_theme(self._current_theme, self._active_palette(), is_dark=self._active_is_dark())
-        self.nk_group_rail.workspaceSelected.connect(self._on_nk_workspace_selected)
-        self.nk_group_rail.graphRequested.connect(lambda: self._on_nav_clicked(3))
-        self.nk_group_rail.joinOrCreateRequested.connect(self._on_nk_join_or_create_group)
-        self.nk_group_rail.changeGroupColorRequested.connect(self._on_nk_change_group_color)
-        self.nk_group_rail.openGroupBoardRequested.connect(
-            lambda gid: self._open_group_board_in_pane(self._active_nk_pane(), gid, in_new_tab=True)
-        )
-        self.nk_group_rail.removeGroupRequested.connect(self._on_nk_remove_group)
-        self.nk_group_rail.nodeDroppedOnWorkspace.connect(self._on_nk_node_dropped_on_rail)
-        nk_container_layout.addWidget(self.nk_group_rail, 0)
 
         main_vbox.addWidget(nk_container, 1)
 
@@ -3507,6 +3556,9 @@ class FlowLocalHub(QMainWindow):
         if kind == "todos":
             self._open_all_todos_dialog()
             return
+        if kind == "graph":
+            self._on_nav_clicked(3)
+            return
         if kind == "note":
             self._load_note_into_nk_editor(int(data[1]), pane=target_pane, in_new_tab=in_new_tab)
         elif kind == "trashed_note":
@@ -4044,6 +4096,8 @@ class FlowLocalHub(QMainWindow):
 
     def _show_nk_col(self, col_idx: int):
         col = self.nk_col1 if col_idx == 0 else self.nk_col2
+        if col_idx == 0 and hasattr(self, "nk_group_rail"):
+            self.nk_group_rail.show()
         target_w = 260 if col_idx == 0 else 280
         col.show()
         sizes = self.nk_splitter.sizes()
@@ -4059,6 +4113,8 @@ class FlowLocalHub(QMainWindow):
 
     def _toggle_nk_focus_mode(self):
         if self._is_nk_col_collapsed(0):
+            if hasattr(self, "nk_group_rail"):
+                self.nk_group_rail.show()
             self.nk_col1.show()
             total = max(sum(self.nk_splitter.sizes()), 1020)
             c2_w = 280 if self.nk_col2.isVisible() else 0
@@ -4069,6 +4125,8 @@ class FlowLocalHub(QMainWindow):
                     self.nk_ribbon.set_collapsed(bool(prev_coll))
                 self._nk_ribbon_collapsed_before_focus = None
         else:
+            if hasattr(self, "nk_group_rail"):
+                self.nk_group_rail.hide()
             self.nk_col1.hide()
             self.nk_col2.hide()
             if hasattr(self, "nk_ribbon"):
@@ -4264,6 +4322,19 @@ class FlowLocalHub(QMainWindow):
             for n in orphan_notes:
                 self.nk_tree.addTopLevelItem(self._make_note_leaf_item(n, p, max_len=32))
 
+        # 3b. Accesso rapido discreto al Grafo Concettuale (Quaderno Locale)
+        graph_item = QTreeWidgetItem(["Grafo Concettuale"])
+        graph_item.setData(0, Qt.ItemDataRole.UserRole, ("graph",))
+        graph_item.setData(0, ROLE_NODE_DATA, ("graph",))
+        graph_item.setData(0, ROLE_IS_FOLDER, True)
+        graph_item.setData(0, ROLE_LOCKED_FOLDER, True)
+        graph_item.setIcon(0, get_icon("graph", theme_key=self._current_theme, role="subtitle", size=15))
+        graph_item.setFont(0, f_top)
+        graph_item.setForeground(0, QBrush(QColor(p["subtitle"])))
+        graph_item.setToolTip(0, "Apri la mappa dei collegamenti tra le note del Quaderno")
+        graph_item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+        self.nk_tree.addTopLevelItem(graph_item)
+
         # 4. Cestino ispezionabile in fondo all'albero
         trashed_notes = db.get_trashed_study_notes(profile=prof_filter, search_query=sq)
         trash_item = QTreeWidgetItem(["Cestino"])
@@ -4422,8 +4493,8 @@ class FlowLocalHub(QMainWindow):
         data = current.data(0, Qt.ItemDataRole.UserRole)
         if not data:
             return
-        if data[0] in ("note", "group_board", "group_note", "todos"):
-            # L'apertura della nota/bacheca/vista To-Do avviene su click sinistro rilasciato (nodeLeftClicked),
+        if data[0] in ("note", "group_board", "group_note", "todos", "graph"):
+            # L'apertura della nota/bacheca/vista To-Do/Grafo avviene su click sinistro rilasciato (nodeLeftClicked),
             # mai su currentItemChanged, così tasto destro e drag & drop non la aprono per errore.
             return
         if data[0] in ("all", "recent"):
@@ -6029,7 +6100,7 @@ class FlowLocalHub(QMainWindow):
     # -----------------------------------------------------------------
     def _build_flowstudy_flashcards_page(self) -> QWidget:
         page, layout = self._make_page("🃏 Flashcard Esame", "Ripasso attivo e interrogazione sui concetti chiave estratti dalle tue sbobine.")
-        layout.insertWidget(0, self._build_flownotes_view_bar("fn_fc_view_btns"), 0, Qt.AlignmentFlag.AlignLeft)
+        layout.insertWidget(0, self._build_back_to_notebook_bar(), 0, Qt.AlignmentFlag.AlignLeft)
 
         toolbar = QHBoxLayout()
         toolbar.setSpacing(10)
@@ -6226,7 +6297,7 @@ class FlowLocalHub(QMainWindow):
     # -----------------------------------------------------------------
     def _build_flowstudy_graph_page(self) -> QWidget:
         page, layout = self._make_page("🕸️ Grafo Concettuale", "Visualizzazione delle relazioni tra materie, argomenti, formule e sbobine (Obsidian Style).")
-        layout.insertWidget(0, self._build_flownotes_view_bar("fn_graph_view_btns"), 0, Qt.AlignmentFlag.AlignLeft)
+        layout.insertWidget(0, self._build_back_to_notebook_bar(), 0, Qt.AlignmentFlag.AlignLeft)
 
         self.graph_widget = KnowledgeGraphWidget(on_node_click=self._on_graph_node_clicked)
         layout.addWidget(self.graph_widget, 1)
@@ -8249,13 +8320,15 @@ class FlowLocalHub(QMainWindow):
 
         body.addWidget(self.ft_main_stack, 1)
 
-        # --- COLONNA DESTRA: Pannello Impegni (To-Do) & Note raggruppati per giorno ---
+        # --- COLONNA DESTRA: Pannello Impegni (To-Do) & Scadenze ---
         self.ft_todo_sidebar = FlowTimeTodoSidebar(self)
         self.ft_todo_sidebar.date_selected.connect(self._on_ft_week_date_selected)
         self.ft_todo_sidebar.event_clicked.connect(self._on_ft_edit_event)
         self.ft_todo_sidebar.note_clicked.connect(self._open_note_from_flowtime)
         self.ft_todo_sidebar.todo_toggled.connect(self._on_ft_todo_toggled)
         self.ft_todo_sidebar.add_todo_requested.connect(self._on_ft_quick_add_todo)
+        self.ft_todo_sidebar.add_deadline_requested.connect(self._on_add_exam_clicked)
+        self.ft_todo_sidebar.delete_deadline_requested.connect(self._on_delete_exam_clicked)
         body.addWidget(self.ft_todo_sidebar)
 
         layout.addLayout(body, 1)
@@ -8545,6 +8618,7 @@ class FlowLocalHub(QMainWindow):
                 week_notes_by_date,
                 week_notes_by_event,
             )
+            self._refresh_exam_countdowns()
 
         # Popola pagina ricerca se attiva
         if search_q and hasattr(self, "ft_search_results_list"):
@@ -8847,7 +8921,9 @@ class FlowLocalHub(QMainWindow):
         self._update_calendar_status_ui()
         if hasattr(self, "ft_calendar"):
             self._refresh_flowtime_page()
-        if hasattr(self, "pomo_ring"):
+        if hasattr(self, "pomo_popover"):
+            self.pomo_popover.set_theme(self._active_palette(), self._active_is_dark(), self._reading_mode)
+        elif hasattr(self, "pomo_ring"):
             p = self._active_palette()
             self.pomo_ring.set_theme_colors(
                 p.get("accent") or p.get("nav_checked_border") or "#6366F1",
@@ -8857,164 +8933,18 @@ class FlowLocalHub(QMainWindow):
             )
 
     # -----------------------------------------------------------------
-    # FLOWNOTES: POMODORO FOCUS PER MATERIA & EXAM COUNTDOWN (BLOCCO 4)
+    # POMODORO AMBIENT (TOP BAR) & SCADENZE / ESAMI (FLOWTIME)
     # -----------------------------------------------------------------
-    def _build_flowstudy_focus_page(self) -> QWidget:
-        page, outer_layout = self._make_page(
-            "⏱️ Focus & Esami",
-            "Timer Pomodoro per materia e conto alla rovescia collegato alle tue note di FlowNotes.",
-        )
-        outer_layout.insertWidget(0, self._build_flownotes_view_bar("fn_focus_view_btns"), 0, Qt.AlignmentFlag.AlignLeft)
-
-        layout = QHBoxLayout()
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(12)
-        outer_layout.addLayout(layout, 1)
-
-        # Colonna sinistra: Pomodoro Focus
-        pomo_card = QFrame()
-        pomo_card.setObjectName("Card")
-        pomo_layout = QVBoxLayout(pomo_card)
-        pomo_layout.setContentsMargins(14, 12, 14, 12)
-        pomo_layout.setSpacing(10)
-
-        pomo_hdr = QHBoxLayout()
-        pomo_hdr.addWidget(_make_label("⏱️ Pomodoro Focus", "CardTitle"))
-        pomo_hdr.addStretch(1)
-        self.pomo_mode_switch_btn = _make_button("☕ Pausa")
-        self.pomo_mode_switch_btn.setToolTip("Passa manualmente tra modalità Focus e Pausa")
-        self.pomo_mode_switch_btn.clicked.connect(self._toggle_pomo_mode)
-        pomo_hdr.addWidget(self.pomo_mode_switch_btn)
-        pomo_layout.addLayout(pomo_hdr)
-
-        subj_row = QHBoxLayout()
-        subj_row.setSpacing(8)
-        subj_lbl = QLabel("Materia:")
-        subj_lbl.setStyleSheet("font-weight: 600; background: transparent;")
-        subj_row.addWidget(subj_lbl)
-        self.pomo_subject_combo = QComboBox()
-        self.pomo_subject_combo.setMinimumHeight(36)
-        subj_row.addWidget(self.pomo_subject_combo, 1)
-        pomo_layout.addLayout(subj_row)
-
-        preset_row = QHBoxLayout()
-        preset_row.setSpacing(6)
-        btn_25 = _make_button("25m / 5m")
-        btn_25.clicked.connect(lambda: self._set_pomo_preset(25, 5))
-        btn_50 = _make_button("50m / 10m")
-        btn_50.clicked.connect(lambda: self._set_pomo_preset(50, 10))
-        preset_row.addWidget(btn_25)
-        preset_row.addWidget(btn_50)
-
-        self.pomo_custom_focus_spin = QSpinBox()
-        self.pomo_custom_focus_spin.setRange(1, 180)
-        self.pomo_custom_focus_spin.setValue(self._pomo_focus_mins)
-        self.pomo_custom_focus_spin.setSuffix("m")
-        self.pomo_custom_focus_spin.setMinimumHeight(32)
-        self.pomo_custom_focus_spin.setToolTip("Minuti di Focus personalizzati")
-
-        self.pomo_custom_break_spin = QSpinBox()
-        self.pomo_custom_break_spin.setRange(1, 60)
-        self.pomo_custom_break_spin.setValue(self._pomo_break_mins)
-        self.pomo_custom_break_spin.setSuffix("m")
-        self.pomo_custom_break_spin.setMinimumHeight(32)
-        self.pomo_custom_break_spin.setToolTip("Minuti di Pausa personalizzati")
-
-        btn_custom = _make_button("Custom")
-        btn_custom.clicked.connect(
-            lambda: self._set_pomo_preset(
-                self.pomo_custom_focus_spin.value(),
-                self.pomo_custom_break_spin.value(),
-            )
-        )
-        preset_row.addWidget(self.pomo_custom_focus_spin)
-        preset_row.addWidget(self.pomo_custom_break_spin)
-        preset_row.addWidget(btn_custom)
-        pomo_layout.addLayout(preset_row)
-
-        ring_wrap = QHBoxLayout()
-        ring_wrap.addStretch(1)
-        self.pomo_ring = PomodoroRingWidget(pomo_card)
-        p = self._active_palette()
-        self.pomo_ring.set_theme_colors(
-            p.get("accent") or p.get("nav_checked_border") or "#6366F1",
-            p.get("border") or "#334155",
-            p.get("title") if self._active_is_dark() or self._reading_mode else p.get("card_body"),
-            p.get("muted") or "#94A3B8",
-        )
-        ring_wrap.addWidget(self.pomo_ring)
-        ring_wrap.addStretch(1)
-        pomo_layout.addLayout(ring_wrap)
-
-        ctrl_row = QHBoxLayout()
-        ctrl_row.setSpacing(8)
-        ctrl_row.addStretch(1)
-        self.pomo_start_btn = _make_button("▶ Avvia", "primary")
-        self.pomo_start_btn.setMinimumWidth(120)
-        self.pomo_start_btn.clicked.connect(self._toggle_pomo_running)
-        ctrl_row.addWidget(self.pomo_start_btn)
-
-        self.pomo_reset_btn = _make_button("↺ Reset")
-        self.pomo_reset_btn.clicked.connect(self._reset_pomo)
-        ctrl_row.addWidget(self.pomo_reset_btn)
-        ctrl_row.addStretch(1)
-        pomo_layout.addLayout(ctrl_row)
-
-        weekly_lbl = _make_label("📊 Ore studiate questa settimana", "Muted")
-        weekly_lbl.setStyleSheet("font-weight: 700; margin-top: 6px; background: transparent;")
-        pomo_layout.addWidget(weekly_lbl)
-
-        self.pomo_weekly_scroll = QScrollArea()
-        self.pomo_weekly_scroll.setWidgetResizable(True)
-        self.pomo_weekly_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.pomo_weekly_scroll.setMinimumHeight(110)
-        self.pomo_weekly_container = QWidget()
-        self.pomo_weekly_container.setObjectName("TransparentContainer")
-        self.pomo_weekly_container.setStyleSheet("QWidget#TransparentContainer { background: transparent; }")
-        self.pomo_weekly_vbox = QVBoxLayout(self.pomo_weekly_container)
-        self.pomo_weekly_vbox.setContentsMargins(0, 0, 0, 0)
-        self.pomo_weekly_vbox.setSpacing(6)
-        self.pomo_weekly_vbox.addStretch(1)
-        self.pomo_weekly_scroll.setWidget(self.pomo_weekly_container)
-        pomo_layout.addWidget(self.pomo_weekly_scroll, 1)
-
-        layout.addWidget(pomo_card, 1)
-
-        # Colonna destra: Prossimi Esami
-        exams_card = QFrame()
-        exams_card.setObjectName("Card")
-        exams_layout = QVBoxLayout(exams_card)
-        exams_layout.setContentsMargins(14, 12, 14, 12)
-        exams_layout.setSpacing(10)
-
-        exams_hdr = QHBoxLayout()
-        exams_hdr.addWidget(_make_label("🎓 Prossimi Esami", "CardTitle"))
-        exams_hdr.addStretch(1)
-        self.ft_add_exam_btn = _make_button("+ Aggiungi Esame", "primary")
-        self.ft_add_exam_btn.clicked.connect(self._on_add_exam_clicked)
-        exams_hdr.addWidget(self.ft_add_exam_btn)
-        exams_layout.addLayout(exams_hdr)
-
-        self.ft_exams_scroll = QScrollArea()
-        self.ft_exams_scroll.setWidgetResizable(True)
-        self.ft_exams_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.ft_exams_container = QWidget()
-        self.ft_exams_container.setObjectName("TransparentContainer")
-        self.ft_exams_container.setStyleSheet("QWidget#TransparentContainer { background: transparent; }")
-        self.ft_exams_vbox = QVBoxLayout(self.ft_exams_container)
-        self.ft_exams_vbox.setContentsMargins(0, 0, 0, 0)
-        self.ft_exams_vbox.setSpacing(8)
-        self.ft_exams_vbox.addStretch(1)
-        self.ft_exams_scroll.setWidget(self.ft_exams_container)
-        exams_layout.addWidget(self.ft_exams_scroll, 1)
-
-        layout.addWidget(exams_card, 1)
-
+    def _toggle_pomo_popover(self):
+        if not hasattr(self, "pomo_popover"):
+            return
+        if self.pomo_popover.isVisible():
+            self.pomo_popover.hide()
+            return
         self._refresh_pomo_subjects()
-        self._update_pomo_ui()
         self._refresh_weekly_study_summary()
-        self._refresh_exam_countdowns()
-        return page
+        self._update_pomo_ui()
+        self.pomo_popover.show_below(self.pomo_top_pill)
 
     def _refresh_pomo_subjects(self):
         if not hasattr(self, "pomo_subject_combo"):
@@ -9022,15 +8952,15 @@ class FlowLocalHub(QMainWindow):
         prev_data = self.pomo_subject_combo.currentData()
         self.pomo_subject_combo.blockSignals(True)
         self.pomo_subject_combo.clear()
-        self.pomo_subject_combo.addItem("Studio Generale", None)
+        self.pomo_subject_combo.addItem("Studio / Focus Generale", None)
         try:
             folders = db.get_folders_tree()
             for f in folders:
                 if f.get("parent_id") is None:
-                    self.pomo_subject_combo.addItem(f"📁 {f.get('name', 'Materia')}", int(f["id"]))
+                    self.pomo_subject_combo.addItem(f"📁 {f.get('name', 'Cartella')}", int(f["id"]))
             for f in folders:
                 if f.get("parent_id") is not None:
-                    self.pomo_subject_combo.addItem(f"   └ {f.get('name', 'Modulo')}", int(f["id"]))
+                    self.pomo_subject_combo.addItem(f"   └ {f.get('name', 'Sottocartella')}", int(f["id"]))
         except Exception as exc:
             logger.warning(f"Errore caricamento materie Pomodoro: {exc}")
         if prev_data is not None:
@@ -9073,6 +9003,8 @@ class FlowLocalHub(QMainWindow):
                 self._pomo_remaining_secs = self._pomo_total_secs
             self._pomo_running = True
             self._pomo_timer.start()
+            if hasattr(self, "pomo_popover") and self.pomo_popover.isVisible():
+                self.pomo_popover.hide()
         self._update_pomo_ui()
 
     def _reset_pomo(self):
@@ -9110,10 +9042,22 @@ class FlowLocalHub(QMainWindow):
                 logger.warning(f"Errore salvataggio sessione Pomodoro: {exc}")
             self._refresh_weekly_study_summary()
             self._refresh_exam_countdowns()
+            if hasattr(self, "toast_manager") and self.toast_manager is not None:
+                self.toast_manager.show_toast(
+                    f"Sessione Focus da {self._pomo_focus_mins}m completata. Inizia la pausa di {self._pomo_break_mins}m.",
+                    title="Pomodoro Focus",
+                    level="success",
+                )
             self._pomo_mode = "break"
             self._pomo_total_secs = max(60, self._pomo_break_mins * 60)
             self._pomo_remaining_secs = self._pomo_total_secs
         else:
+            if hasattr(self, "toast_manager") and self.toast_manager is not None:
+                self.toast_manager.show_toast(
+                    "Pausa terminata! Pronto per il prossimo ciclo Focus.",
+                    title="Pomodoro Focus",
+                    level="info",
+                )
             self._pomo_mode = "focus"
             self._pomo_total_secs = max(60, self._pomo_focus_mins * 60)
             self._pomo_remaining_secs = self._pomo_total_secs
@@ -9132,13 +9076,30 @@ class FlowLocalHub(QMainWindow):
         if hasattr(self, "pomo_mode_switch_btn"):
             self.pomo_mode_switch_btn.setText("🎯 Focus" if self._pomo_mode == "break" else "☕ Pausa")
         if hasattr(self, "pomo_top_pill"):
-            icon = "☕" if self._pomo_mode == "break" else "⏱️"
-            self.pomo_top_pill.setText(f"{icon} {time_str}")
-            show_pill = self._pomo_running or (0 < self._pomo_remaining_secs < self._pomo_total_secs)
-            self.pomo_top_pill.setVisible(show_pill)
+            is_active = self._pomo_running or (0 < self._pomo_remaining_secs < self._pomo_total_secs)
+            tkey = getattr(self, "_current_theme", "obsidian")
+            if is_active:
+                role = "success" if self._pomo_mode == "break" else "accent"
+                col = resolve_icon_color(tkey, role)
+                prefix = "☕ " if self._pomo_mode == "break" else ""
+                self.pomo_top_pill.setText(f" {prefix}{time_str}")
+                self.pomo_top_pill.setIcon(get_icon("clock", theme_key=tkey, role=role, size=13))
+                self.pomo_top_pill.setIconSize(QSize(13, 13))
+                self.pomo_top_pill.setStyleSheet(
+                    f"QPushButton#FilterPill {{ padding: 0 10px; font-size: 11px; min-height: 26px; "
+                    f"font-weight: 700; border: 1px solid {col}; color: {col}; }}"
+                )
+            else:
+                self.pomo_top_pill.setText("")
+                self.pomo_top_pill.setIcon(get_icon("clock", theme_key=tkey, role="subtitle", size=14))
+                self.pomo_top_pill.setIconSize(QSize(14, 14))
+                self.pomo_top_pill.setStyleSheet(
+                    "padding: 0 8px; font-size: 11px; min-height: 26px; font-weight: 600;"
+                )
+            self.pomo_top_pill.setVisible(True)
 
     def _jump_to_flowtime_focus(self):
-        self._on_nav_clicked(8)
+        self._toggle_pomo_popover()
 
     @staticmethod
     def _clear_vbox(vbox: QVBoxLayout):
@@ -9150,9 +9111,8 @@ class FlowLocalHub(QMainWindow):
                 w.deleteLater()
 
     def _refresh_weekly_study_summary(self):
-        if not hasattr(self, "pomo_weekly_vbox"):
+        if not hasattr(self, "pomo_popover"):
             return
-        self._clear_vbox(self.pomo_weekly_vbox)
         try:
             rows = db.get_weekly_study_summary()
         except Exception as exc:
@@ -9160,39 +9120,12 @@ class FlowLocalHub(QMainWindow):
             rows = []
 
         if not rows:
-            empty = _make_empty_state(
-                "focus",
-                "Nessuna sessione Focus negli ultimi 7 giorni",
-                "Avvia un ciclo Pomodoro per monitorare automaticamente le tue ore di studio per materia.",
-                theme_key=self._current_theme,
-            )
-            self.pomo_weekly_vbox.addWidget(empty)
-            self.pomo_weekly_vbox.addStretch(1)
+            self.pomo_popover.set_weekly_summary("Settimana: nessuna sessione registrata")
             return
-
-        for r in rows:
-            card = QFrame()
-            card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
-            card.setStyleSheet(
-                "QFrame { background-color: rgba(148, 163, 184, 0.08); border: 1px solid rgba(148, 163, 184, 0.18); border-radius: 8px; }"
-            )
-            row_l = QHBoxLayout(card)
-            row_l.setContentsMargins(10, 6, 10, 6)
-            row_l.setSpacing(8)
-            dot = QLabel("●")
-            dot.setStyleSheet(f"color: {r.get('subject_color') or '#6366F1'}; border: none; background: transparent;")
-            row_l.addWidget(dot)
-            name_lbl = QLabel(str(r.get("subject_name") or "Studio Generale"))
-            name_lbl.setWordWrap(True)
-            name_lbl.setStyleSheet("font-weight: 600; border: none; background: transparent;")
-            row_l.addWidget(name_lbl, 1)
-            mins = int(r.get("total_minutes") or 0)
-            hrs_txt = f"{mins / 60.0:.1f}h ({mins}m)" if mins >= 60 else f"{mins} min"
-            val_lbl = QLabel(f"{hrs_txt} · {int(r.get('sessions_count') or 0)} sess.")
-            val_lbl.setStyleSheet("font-size: 11.5px; font-weight: 600; border: none; background: transparent;")
-            row_l.addWidget(val_lbl)
-            self.pomo_weekly_vbox.addWidget(card)
-        self.pomo_weekly_vbox.addStretch(1)
+        total_mins = sum(int(r.get("total_minutes") or 0) for r in rows)
+        total_sess = sum(int(r.get("sessions_count") or 0) for r in rows)
+        hrs_txt = f"{total_mins / 60.0:.1f}h" if total_mins >= 60 else f"{total_mins} min"
+        self.pomo_popover.set_weekly_summary(f"Ultimi 7 giorni: {hrs_txt} · {total_sess} sessioni Focus")
 
     def _on_add_exam_clicked(self):
         try:
@@ -9203,7 +9136,7 @@ class FlowLocalHub(QMainWindow):
         if dlg.exec() == QDialog.DialogCode.Accepted:
             data = dlg.result_data()
             if not data["exam_title"]:
-                QMessageBox.information(self, "Nuovo Esame", "Inserisci il nome dell'esame.")
+                QMessageBox.information(self, "Nuova Scadenza", "Inserisci un titolo per la scadenza o l'esame.")
                 return
             try:
                 db.add_exam_countdown(
@@ -9213,7 +9146,7 @@ class FlowLocalHub(QMainWindow):
                     cfu=data["cfu"],
                 )
             except Exception as exc:
-                QMessageBox.warning(self, "Errore", f"Impossibile salvare l'esame:\n{exc}")
+                QMessageBox.warning(self, "Errore", f"Impossibile salvare la scadenza:\n{exc}")
                 return
             self._refresh_exam_countdowns()
 
@@ -9221,111 +9154,18 @@ class FlowLocalHub(QMainWindow):
         try:
             db.delete_exam_countdown(exam_id)
         except Exception as exc:
-            logger.warning(f"Errore eliminazione esame {exam_id}: {exc}")
+            logger.warning(f"Errore eliminazione scadenza {exam_id}: {exc}")
         self._refresh_exam_countdowns()
 
     def _refresh_exam_countdowns(self):
-        if not hasattr(self, "ft_exams_vbox"):
+        if not hasattr(self, "ft_todo_sidebar"):
             return
-        self._clear_vbox(self.ft_exams_vbox)
         try:
             exams = db.get_exam_countdowns()
         except Exception as exc:
-            logger.warning(f"Errore caricamento esami: {exc}")
+            logger.warning(f"Errore caricamento scadenze: {exc}")
             exams = []
-
-        if not exams:
-            empty = _make_empty_state(
-                "graduation",
-                "Nessun esame in programma",
-                "Aggiungi un appello per collegarlo alle tue note.",
-                shortcut_hint="+ Aggiungi Esame",
-                theme_key=self._current_theme,
-            )
-            self.ft_exams_vbox.addWidget(empty)
-            self.ft_exams_vbox.addStretch(1)
-            return
-
-        today = dt_date.today()
-        for ex in exams:
-            card = QFrame()
-            card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
-            card.setStyleSheet(
-                "QFrame { background-color: rgba(148, 163, 184, 0.08); border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 10px; }"
-            )
-            cl = QVBoxLayout(card)
-            cl.setContentsMargins(12, 10, 12, 10)
-            cl.setSpacing(6)
-
-            top_r = QHBoxLayout()
-            top_r.setSpacing(8)
-            title_lbl = QLabel(str(ex.get("exam_title") or "Esame"))
-            title_lbl.setWordWrap(True)
-            title_lbl.setStyleSheet("font-size: 13.5px; font-weight: 700; border: none; background: transparent;")
-            top_r.addWidget(title_lbl, 1)
-
-            try:
-                ex_d = dt_date.fromisoformat(str(ex.get("exam_date") or ""))
-                delta = (ex_d - today).days
-            except Exception:
-                delta = 0
-
-            if delta > 0:
-                badge_txt = f"-{delta} gg"
-                badge_col = "#EF4444" if delta <= 7 else ("#F59E0B" if delta <= 21 else "#6366F1")
-            elif delta == 0:
-                badge_txt = "Oggi!"
-                badge_col = "#EF4444"
-            else:
-                badge_txt = "Passato"
-                badge_col = "#64748B"
-
-            badge = QLabel(badge_txt)
-            badge.setStyleSheet(
-                f"background-color: {badge_col}; color: #FFFFFF; border-radius: 6px; padding: 2px 8px; font-size: 11px; font-weight: 700; border: none;"
-            )
-            top_r.addWidget(badge)
-
-            del_btn = QPushButton("✕")
-            del_btn.setFixedSize(24, 24)
-            del_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            del_btn.setToolTip("Rimuovi esame")
-            del_btn.setStyleSheet(
-                "QPushButton { background: transparent; border: none; color: #94A3B8; font-weight: 700; }QPushButton:hover { color: #EF4444; }"
-            )
-            del_btn.clicked.connect(lambda _c=False, eid=int(ex["id"]): self._on_delete_exam_clicked(eid))
-            top_r.addWidget(del_btn)
-            cl.addLayout(top_r)
-
-            focus_mins = int(ex.get("focus_minutes") or 0)
-            focus_hrs = f"{focus_mins / 60.0:.1f}h" if focus_mins >= 60 else f"{focus_mins}m"
-            meta_txt = (
-                f"📁 {ex.get('subject_name') or 'Generale'} · 📅 {ex.get('exam_date')} · "
-                f"{int(ex.get('cfu') or 0)} CFU · ⏱️ {focus_hrs} focus"
-            )
-            meta_lbl = _make_label(meta_txt, "Muted")
-            meta_lbl.setWordWrap(True)
-            meta_lbl.setStyleSheet("font-size: 11.5px; border: none; background: transparent;")
-            cl.addWidget(meta_lbl)
-
-            total_n = int(ex.get("total_notes") or 0)
-            studied_n = int(ex.get("studied_notes") or 0)
-            pct = int(round((studied_n / total_n) * 100)) if total_n > 0 else 0
-
-            pbar = QProgressBar()
-            pbar.setRange(0, 100)
-            pbar.setValue(pct)
-            pbar.setTextVisible(False)
-            pbar.setFixedHeight(8)
-            cl.addWidget(pbar)
-
-            prog_lbl = _make_label(f"Note studiate (✅): {studied_n} / {total_n} ({pct}%)", "Muted")
-            prog_lbl.setWordWrap(True)
-            prog_lbl.setStyleSheet("font-size: 11px; border: none; background: transparent;")
-            cl.addWidget(prog_lbl)
-
-            self.ft_exams_vbox.addWidget(card)
-        self.ft_exams_vbox.addStretch(1)
+        self.ft_todo_sidebar.set_deadlines(exams, theme_key=self._current_theme)
 
     def _copy_to_clipboard(text: str):
         QApplication.clipboard().setText(text or "")

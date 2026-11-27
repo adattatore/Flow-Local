@@ -16,8 +16,22 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
-from PyQt6.QtCore import QEvent, QMimeData, QPoint, QSize, Qt, QThread, QTimer, pyqtSignal
-from PyQt6.QtGui import QAction, QColor, QDrag, QFont, QIcon, QMouseEvent, QPainter, QPen, QPixmap
+from PyQt6.QtCore import QEvent, QMimeData, QPoint, QPointF, QRectF, QSize, Qt, QThread, QTimer, pyqtSignal
+from PyQt6.QtGui import (
+    QAction,
+    QBrush,
+    QColor,
+    QDrag,
+    QFont,
+    QIcon,
+    QLinearGradient,
+    QMouseEvent,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QRadialGradient,
+)
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -382,11 +396,13 @@ class JoinOrCreateGroupDialog(QDialog):
 
 
 class WorkspaceSwitcherButton(QPushButton):
-    """Selettore Workspace stile Notion in cima alla sidebar di FlowNotes (zero emoji, icone qtawesome)."""
+    """Header contestuale stile Notion/Discord in cima alla sidebar di FlowNotes (zero emoji, icone qtawesome)."""
 
     workspaceSelected = pyqtSignal(object)  # None (Locale) oppure group_id (int)
     joinOrCreateRequested = pyqtSignal()
     removeGroupRequested = pyqtSignal(int)
+    openGroupBoardRequested = pyqtSignal(int)
+    openGraphRequested = pyqtSignal()
 
     def __init__(self, theme_key: str = "obsidian", parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -440,11 +456,12 @@ class WorkspaceSwitcherButton(QPushButton):
         prefix = "[Locale]" if is_local else "[Drive]"
         gcol = _group_color(g)
         self.setIcon(_make_color_dot_icon(gcol, size=12))
-        name = (g.get("group_name") or "Gruppo").strip()
-        if len(name) > 19:
-            name = name[:18] + "…"
-        self.setText(f"  {prefix} {name}  ▾")
-        self.setToolTip(f"Workspace Gruppo attivo: {prefix} {g.get('group_name')}")
+        full_name = (g.get("group_name") or "Gruppo").strip()
+        name = full_name
+        if len(name) > 22:
+            name = name[:21] + "…"
+        self.setText(f"  {name}  ▾")
+        self.setToolTip(f"Workspace Gruppo attivo: {prefix} {full_name}")
 
     def _menu_qss(self) -> str:
         p = self._palette
@@ -454,7 +471,7 @@ class WorkspaceSwitcherButton(QPushButton):
         hv = p.get("nav_hover") or p.get("badge_bg") or "#334155"
         return (
             f"QMenu {{ background-color: {bg}; color: {fg}; border: 1px solid {bd}; "
-            f"border-radius: 8px; padding: 5px; min-width: 250px; }}"
+            f"border-radius: 8px; padding: 5px; min-width: 240px; }}"
             f"QMenu::item {{ padding: 7px 12px; border-radius: 6px; font-size: 12.5px; }}"
             f"QMenu::item:selected {{ background-color: {hv}; }}"
             f"QMenu::separator {{ height: 1px; background-color: {bd}; margin: 4px 8px; }}"
@@ -464,64 +481,552 @@ class WorkspaceSwitcherButton(QPushButton):
         menu = QMenu(self)
         menu.setStyleSheet(self._menu_qss())
 
-        act_local = menu.addAction(
-            get_icon("notes", theme_key=self._theme_key, role="accent" if self._active_group_id is None else "text", size=15),
-            "Il mio Quaderno (Locale)",
-        )
-        act_local.setCheckable(True)
-        act_local.setChecked(self._active_group_id is None)
-        act_local.triggered.connect(lambda: self.workspaceSelected.emit(None))
-
-        if self._groups:
+        if self._active_group_id is None:
+            act_graph = menu.addAction(
+                get_icon("graph", theme_key=self._theme_key, role="accent", size=15),
+                "Grafo Concettuale",
+            )
+            act_graph.triggered.connect(self.openGraphRequested.emit)
             menu.addSeparator()
-            for g in self._groups:
-                gid = int(g["id"])
-                is_local = bool((g.get("local_fallback_path") or "").strip())
-                prefix = "[Locale]" if is_local else "[Drive]"
-                is_cur = (self._active_group_id is not None and int(self._active_group_id) == gid)
-                gcol = _group_color(g)
-                act = menu.addAction(
-                    _make_color_dot_icon(gcol, size=12, ring=is_cur),
-                    f"{prefix} {g.get('group_name')}",
-                )
-                act.setCheckable(True)
-                act.setChecked(is_cur)
-                act.triggered.connect(lambda _chk=False, target_id=gid: self.workspaceSelected.emit(target_id))
-
-        menu.addSeparator()
-        act_add = menu.addAction(
-            get_icon("plus", theme_key=self._theme_key, role="accent", size=15),
-            "Crea o Unisciti a un Gruppo...",
-        )
-        act_add.triggered.connect(self.joinOrCreateRequested.emit)
-
-        if self._active_group_id is not None:
+            act_add = menu.addAction(
+                get_icon("plus", theme_key=self._theme_key, role="accent", size=15),
+                "Crea o Unisciti a un Gruppo...",
+            )
+            act_add.triggered.connect(self.joinOrCreateRequested.emit)
+        else:
+            cur_gid = int(self._active_group_id)
+            act_board = menu.addAction(
+                get_icon("board", theme_key=self._theme_key, role="accent", size=15),
+                "Bacheca & Impostazioni Gruppo",
+            )
+            act_board.triggered.connect(lambda: self.openGroupBoardRequested.emit(cur_gid))
+            act_add = menu.addAction(
+                get_icon("plus", theme_key=self._theme_key, role="subtitle", size=15),
+                "Crea o Unisciti a un Gruppo...",
+            )
+            act_add.triggered.connect(self.joinOrCreateRequested.emit)
+            menu.addSeparator()
             act_rem = menu.addAction(
                 get_icon("trash", theme_key=self._theme_key, role="danger", size=14),
                 "Scollega gruppo corrente...",
             )
-            cur_gid = int(self._active_group_id)
             act_rem.triggered.connect(lambda: self.removeGroupRequested.emit(cur_gid))
 
         menu.exec(self.mapToGlobal(QPoint(0, self.height() + 4)))
 
 
-class _RailDropButton(QPushButton):
-    """Pulsante del rail Discord che accetta il drop di note dall'albero o dalle schede aperte."""
+def _companion_orb_color(hex_color: str) -> QColor:
+    """Calcola una seconda tinta plasma armonizzata (+38° HSL/HSV) in stile Voice Orb."""
+    base = QColor(normalize_hex_color(hex_color))
+    if not base.isValid():
+        base = QColor(DEFAULT_GROUP_COLOR)
+    h, s, v, _a = base.getHsv()
+    if h < 0:
+        return QColor("#38BDF8")
+    return QColor.fromHsv((h + 38) % 360, max(s, 175), max(170, min(245, v)))
+
+
+class _RailIndicatorPill(QWidget):
+    """Capsula verticale luminosa ancorata al bordo sinistro del rail."""
+
+    def __init__(self, height: int = 46, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self._color = QColor(DEFAULT_GROUP_COLOR)
+        self._active = False
+        self._hovered = False
+        self.setFixedSize(5, max(20, int(height)))
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setStyleSheet("background: transparent;")
+
+    def set_state(self, color_hex: str, active: bool, hovered: bool = False):
+        col = QColor(normalize_hex_color(color_hex))
+        if not col.isValid():
+            col = QColor(DEFAULT_GROUP_COLOR)
+        self._color = col
+        self._active = bool(active)
+        self._hovered = bool(hovered)
+        self.update()
+
+    def set_hovered(self, hovered: bool):
+        if self._hovered != bool(hovered):
+            self._hovered = bool(hovered)
+            self.update()
+
+    def paintEvent(self, event):
+        if not self._active and not self._hovered:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        h = float(self.height())
+        cy = h / 2.0
+
+        if self._active:
+            cap_h = min(22.0, h - 6.0)
+            cap_y = cy - cap_h / 2.0
+            glow_r = cap_h * 0.65
+            glow = QRadialGradient(1.5, cy, glow_r)
+            c_glow = QColor(self._color)
+            c_glow.setAlpha(82)
+            c_tip = QColor(self._color)
+            c_tip.setAlpha(0)
+            glow.setColorAt(0.0, c_glow)
+            glow.setColorAt(1.0, c_tip)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(glow)
+            p.drawEllipse(QRectF(-2.0, cy - glow_r, glow_r * 1.3, glow_r * 2.0))
+
+            path = QPainterPath()
+            r = 2.0
+            rect = QRectF(0.0, cap_y, 3.2, cap_h)
+            path.moveTo(rect.left(), rect.top())
+            path.lineTo(rect.right() - r, rect.top())
+            path.quadTo(rect.right(), rect.top(), rect.right(), rect.top() + r)
+            path.lineTo(rect.right(), rect.bottom() - r)
+            path.quadTo(rect.right(), rect.bottom(), rect.right() - r, rect.bottom())
+            path.lineTo(rect.left(), rect.bottom())
+            path.closeSubpath()
+
+            core_col = QColor(self._color)
+            core_col.setAlpha(245)
+            p.setBrush(core_col)
+            p.drawPath(path)
+        else:
+            cap_h = min(10.0, h - 8.0)
+            cap_y = cy - cap_h / 2.0
+            path = QPainterPath()
+            r = 1.6
+            rect = QRectF(0.0, cap_y, 2.8, cap_h)
+            path.moveTo(rect.left(), rect.top())
+            path.lineTo(rect.right() - r, rect.top())
+            path.quadTo(rect.right(), rect.top(), rect.right(), rect.top() + r)
+            path.lineTo(rect.right(), rect.bottom() - r)
+            path.quadTo(rect.right(), rect.bottom(), rect.right() - r, rect.bottom())
+            path.lineTo(rect.left(), rect.bottom())
+            path.closeSubpath()
+            c_hov = QColor(self._color)
+            c_hov.setAlpha(155)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(c_hov)
+            p.drawPath(path)
+
+
+class _RailOrbButton(QPushButton):
+    """Pulsante mini-Orb vetro/plasma renderizzato con QPainter per il rail laterale."""
 
     payloadDropped = pyqtSignal(object, object)  # target_group_id (int | None), payload dict
+    hoverChanged = pyqtSignal(bool)
 
-    def __init__(self, text: str = "", target_group_id: Optional[int] = None, parent: Optional[QWidget] = None):
+    def __init__(
+        self,
+        text: str = "",
+        target_group_id: Optional[int] = None,
+        kind: str = "group",
+        accept_drops: bool = True,
+        parent: Optional[QWidget] = None,
+    ):
         super().__init__(text, parent)
         self.target_group_id = target_group_id
-        self._normal_qss = ""
-        self._drop_hover_qss = ""
-        self.setAcceptDrops(True)
+        self._kind = kind  # "local" | "group" | "add" | "utility"
+        self._primary = QColor(DEFAULT_GROUP_COLOR)
+        self._secondary = _companion_orb_color(DEFAULT_GROUP_COLOR)
+        self._active = False
+        self._is_dark = True
+        self._icon_name: Optional[str] = None
+        self._icon_size: int = 16
+        self._theme_key: str = "obsidian"
+        self._palette: Dict[str, str] = {}
+        self._hover_t: float = 0.0
+        self._hover_target: float = 0.0
+        self._drop_hover: bool = False
+        self._icon_cache: Dict[tuple, QPixmap] = {}
 
-    def set_drop_styles(self, normal_qss: str, drop_hover_qss: str):
-        self._normal_qss = normal_qss
-        self._drop_hover_qss = drop_hover_qss
-        self.setStyleSheet(normal_qss)
+        self._anim_timer = QTimer(self)
+        self._anim_timer.setInterval(16)
+        self._anim_timer.timeout.connect(self._step_hover)
+
+        self.setAcceptDrops(bool(accept_drops))
+        self.setStyleSheet("background: transparent; border: none;")
+
+    def configure_orb(
+        self,
+        *,
+        primary_hex: str,
+        secondary_hex: Optional[str] = None,
+        active: bool = False,
+        is_dark: bool = True,
+        icon_name: Optional[str] = None,
+        icon_size: int = 16,
+        theme_key: str = "obsidian",
+        palette: Optional[Dict[str, str]] = None,
+    ):
+        self._primary = QColor(normalize_hex_color(primary_hex))
+        if not self._primary.isValid():
+            self._primary = QColor(DEFAULT_GROUP_COLOR)
+        if secondary_hex:
+            self._secondary = QColor(normalize_hex_color(secondary_hex))
+            if not self._secondary.isValid():
+                self._secondary = _companion_orb_color(self._primary.name())
+        else:
+            self._secondary = _companion_orb_color(self._primary.name())
+        self._active = bool(active)
+        self._is_dark = bool(is_dark)
+        self._icon_name = icon_name
+        self._icon_size = max(12, int(icon_size))
+        self._theme_key = theme_key or "obsidian"
+        self._palette = dict(palette or {})
+        self._icon_cache.clear()
+        self.update()
+
+    def _step_hover(self):
+        diff = self._hover_target - self._hover_t
+        if abs(diff) < 0.02:
+            self._hover_t = self._hover_target
+            self._anim_timer.stop()
+        else:
+            self._hover_t += diff * 0.28
+        self.update()
+
+    def enterEvent(self, event):
+        self._hover_target = 1.0
+        if not self._anim_timer.isActive():
+            self._anim_timer.start()
+        self.hoverChanged.emit(True)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hover_target = 0.0
+        if not self._anim_timer.isActive():
+            self._anim_timer.start()
+        self.hoverChanged.emit(False)
+        super().leaveEvent(event)
+
+    def _get_cached_icon_pixmap(self, color_hex: str) -> QPixmap:
+        key = (self._icon_name, color_hex, self._icon_size)
+        pm = self._icon_cache.get(key)
+        if pm is None or pm.isNull():
+            ic = get_icon(self._icon_name or "notes", color=color_hex, theme_key=self._theme_key, size=self._icon_size)
+            pm = ic.pixmap(QSize(self._icon_size, self._icon_size))
+            self._icon_cache[key] = pm
+        return pm
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+
+        w = float(self.width())
+        h = float(self.height())
+        if w <= 4.0 or h <= 4.0:
+            return
+
+        pad = 2.5
+        inner = QRectF(pad, pad, w - 2.0 * pad, h - 2.0 * pad)
+        cx = inner.center().x()
+        cy = inner.center().y()
+        ht = self._hover_t
+        is_lit = self._active or self._drop_hover
+
+        # Morph cerchio -> squircle moderno
+        circle_r = inner.width() / 2.0
+        squircle_r = inner.width() * 0.33
+        if self._kind in ("local", "group"):
+            morph = 1.0 if self._active else (0.55 * ht)
+            rad = circle_r + (squircle_r - circle_r) * morph
+        elif self._kind == "add":
+            rad = circle_r + (inner.width() * 0.36 - circle_r) * ht
+        else:
+            rad = inner.width() * 0.34
+
+        clip_path = QPainterPath()
+        clip_path.addRoundedRect(inner, rad, rad)
+
+        # 1. Alone luminoso esterno discreto
+        glow_s = 1.0 if is_lit else (0.55 * ht)
+        if glow_s > 0.02:
+            halo_r = w * 0.52
+            halo = QRadialGradient(cx, cy, halo_r)
+            c_halo = QColor(self._primary)
+            c_halo.setAlpha(int((92 if self._is_dark else 72) * glow_s))
+            c_tip = QColor(self._primary)
+            c_tip.setAlpha(0)
+            halo.setColorAt(0.25, c_halo)
+            halo.setColorAt(1.0, c_tip)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(halo)
+            p.drawEllipse(QPointF(cx, cy), halo_r, halo_r)
+
+        # 2. Corpo Orb-Glass & Fuochi Plasma interni (clipped)
+        p.save()
+        p.setClipPath(clip_path)
+        p.setPen(Qt.PenStyle.NoPen)
+
+        if self._kind == "local":
+            if self._is_dark:
+                base_g = QLinearGradient(inner.topLeft(), inner.bottomRight())
+                base_g.setColorAt(0.0, QColor("#141B2D"))
+                base_g.setColorAt(1.0, QColor("#0A0E18"))
+                p.setBrush(base_g)
+                p.drawRect(inner)
+
+                p.save()
+                p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Screen)
+                b1_a = int(165 if is_lit else (58 + 90 * ht))
+                b2_a = int(145 if is_lit else (46 + 80 * ht))
+                c_cyan = QColor("#38BDF8")
+                c_cyan.setAlpha(b1_a)
+                c_cyan_tip = QColor("#38BDF8")
+                c_cyan_tip.setAlpha(0)
+                g1 = QRadialGradient(inner.left() + inner.width() * 0.30, inner.top() + inner.height() * 0.28, inner.width() * 0.72)
+                g1.setColorAt(0.0, c_cyan)
+                g1.setColorAt(1.0, c_cyan_tip)
+                p.setBrush(g1)
+                p.drawRect(inner)
+
+                c_vio = QColor("#A855F7")
+                c_vio.setAlpha(b2_a)
+                c_vio_tip = QColor("#A855F7")
+                c_vio_tip.setAlpha(0)
+                g2 = QRadialGradient(inner.left() + inner.width() * 0.76, inner.top() + inner.height() * 0.78, inner.width() * 0.72)
+                g2.setColorAt(0.0, c_vio)
+                g2.setColorAt(1.0, c_vio_tip)
+                p.setBrush(g2)
+                p.drawRect(inner)
+                p.restore()
+            else:
+                base_g = QLinearGradient(inner.topLeft(), inner.bottomRight())
+                base_g.setColorAt(0.0, QColor("#FFFFFF"))
+                c_tint = QColor("#E0F2FE" if is_lit else "#F1F5F9")
+                base_g.setColorAt(1.0, c_tint)
+                p.setBrush(base_g)
+                p.drawRect(inner)
+
+                b1_a = int(115 if is_lit else (42 + 65 * ht))
+                b2_a = int(95 if is_lit else (35 + 55 * ht))
+                c_cyan = QColor("#38BDF8")
+                c_cyan.setAlpha(b1_a)
+                c_cyan_tip = QColor("#38BDF8")
+                c_cyan_tip.setAlpha(0)
+                g1 = QRadialGradient(inner.left() + inner.width() * 0.28, inner.top() + inner.height() * 0.26, inner.width() * 0.72)
+                g1.setColorAt(0.0, c_cyan)
+                g1.setColorAt(1.0, c_cyan_tip)
+                p.setBrush(g1)
+                p.drawRect(inner)
+
+                c_vio = QColor(self._secondary)
+                c_vio.setAlpha(b2_a)
+                c_vio_tip = QColor(self._secondary)
+                c_vio_tip.setAlpha(0)
+                g2 = QRadialGradient(inner.left() + inner.width() * 0.76, inner.top() + inner.height() * 0.78, inner.width() * 0.72)
+                g2.setColorAt(0.0, c_vio)
+                g2.setColorAt(1.0, c_vio_tip)
+                p.setBrush(g2)
+                p.drawRect(inner)
+
+        elif self._kind == "group":
+            if is_lit:
+                base_col = self._primary.darker(155) if self._is_dark else QColor(self._primary)
+                p.setBrush(base_col)
+                p.drawRect(inner)
+
+                if self._is_dark:
+                    p.save()
+                    p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Screen)
+                c1 = self._primary.lighter(118)
+                c1.setAlpha(215)
+                c1_tip = QColor(self._primary)
+                c1_tip.setAlpha(0)
+                g1 = QRadialGradient(inner.left() + inner.width() * 0.28, inner.top() + inner.height() * 0.25, inner.width() * 0.78)
+                g1.setColorAt(0.0, c1)
+                g1.setColorAt(1.0, c1_tip)
+                p.setBrush(g1)
+                p.drawRect(inner)
+
+                c2 = QColor(self._secondary)
+                c2.setAlpha(185)
+                c2_tip = QColor(self._secondary)
+                c2_tip.setAlpha(0)
+                g2 = QRadialGradient(inner.left() + inner.width() * 0.76, inner.top() + inner.height() * 0.78, inner.width() * 0.75)
+                g2.setColorAt(0.0, c2)
+                g2.setColorAt(1.0, c2_tip)
+                p.setBrush(g2)
+                p.drawRect(inner)
+                if self._is_dark:
+                    p.restore()
+            else:
+                if self._is_dark:
+                    p.setBrush(QColor(15, 20, 32, 232))
+                    p.drawRect(inner)
+
+                    p.save()
+                    p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Screen)
+                    c1 = QColor(self._primary)
+                    c1.setAlpha(int(68 + 115 * ht))
+                    c1_tip = QColor(self._primary)
+                    c1_tip.setAlpha(0)
+                    g1 = QRadialGradient(cx, inner.bottom() - inner.height() * 0.16, inner.width() * 0.78)
+                    g1.setColorAt(0.0, c1)
+                    g1.setColorAt(1.0, c1_tip)
+                    p.setBrush(g1)
+                    p.drawRect(inner)
+
+                    c2 = QColor(self._secondary)
+                    c2.setAlpha(int(36 + 85 * ht))
+                    c2_tip = QColor(self._secondary)
+                    c2_tip.setAlpha(0)
+                    g2 = QRadialGradient(inner.left() + inner.width() * 0.25, inner.top() + inner.height() * 0.25, inner.width() * 0.65)
+                    g2.setColorAt(0.0, c2)
+                    g2.setColorAt(1.0, c2_tip)
+                    p.setBrush(g2)
+                    p.drawRect(inner)
+                    p.restore()
+                else:
+                    wash = QColor(self._primary)
+                    wash.setAlpha(int(30 + 135 * ht))
+                    base_g = QLinearGradient(inner.topLeft(), inner.bottomRight())
+                    base_g.setColorAt(0.0, QColor(255, 255, 255, 240))
+                    base_g.setColorAt(1.0, wash)
+                    p.setBrush(base_g)
+                    p.drawRect(inner)
+
+                    c1 = QColor(self._primary)
+                    c1.setAlpha(int(48 + 130 * ht))
+                    c1_tip = QColor(self._primary)
+                    c1_tip.setAlpha(0)
+                    g1 = QRadialGradient(inner.left() + inner.width() * 0.28, inner.top() + inner.height() * 0.25, inner.width() * 0.75)
+                    g1.setColorAt(0.0, c1)
+                    g1.setColorAt(1.0, c1_tip)
+                    p.setBrush(g1)
+                    p.drawRect(inner)
+
+                    c2 = QColor(self._secondary)
+                    c2.setAlpha(int(35 + 100 * ht))
+                    c2_tip = QColor(self._secondary)
+                    c2_tip.setAlpha(0)
+                    g2 = QRadialGradient(inner.left() + inner.width() * 0.76, inner.top() + inner.height() * 0.78, inner.width() * 0.72)
+                    g2.setColorAt(0.0, c2)
+                    g2.setColorAt(1.0, c2_tip)
+                    p.setBrush(g2)
+                    p.drawRect(inner)
+
+        else:
+            # "add" e "utility" (Flashcard)
+            base_c = QColor(20, 26, 40, 195) if self._is_dark else QColor(255, 255, 255, 225)
+            p.setBrush(base_c)
+            p.drawRect(inner)
+            bloom_s = 1.0 if self._active else ht
+            if bloom_s > 0.02:
+                c_bl = QColor(self._primary)
+                c_bl.setAlpha(int((85 if self._active else 65) * bloom_s))
+                c_tip = QColor(self._primary)
+                c_tip.setAlpha(0)
+                gb = QRadialGradient(cx, cy, inner.width() * 0.72)
+                gb.setColorAt(0.0, c_bl)
+                gb.setColorAt(1.0, c_tip)
+                p.setBrush(gb)
+                p.drawRect(inner)
+
+        # Riflesso cristallino superiore (modern glass specular highlight)
+        spec_rect = QRectF(inner.left() + 1.0, inner.top() + 0.5, inner.width() - 2.0, inner.height() * 0.46)
+        spec_g = QLinearGradient(spec_rect.topLeft(), spec_rect.bottomLeft())
+        spec_top = QColor(255, 255, 255, 58 if is_lit else (34 if self._is_dark else 75))
+        spec_g.setColorAt(0.0, spec_top)
+        spec_g.setColorAt(1.0, QColor(255, 255, 255, 0))
+        p.setBrush(spec_g)
+        p.drawRect(spec_rect)
+        p.restore()
+
+        # 3. Bordo luminoso / Rim
+        if self._drop_hover:
+            rim_col = QColor("#FFFFFF") if self._is_dark else QColor(self._primary)
+            pen = QPen(rim_col, 2.0, Qt.PenStyle.DashLine)
+            p.setPen(pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPath(clip_path)
+        elif self._active:
+            rim_g = QLinearGradient(inner.topLeft(), inner.bottomRight())
+            c_tl = QColor(255, 255, 255, 195) if self._is_dark else self._primary.lighter(135)
+            c_br = QColor(self._primary)
+            c_br.setAlpha(175)
+            rim_g.setColorAt(0.0, c_tl)
+            rim_g.setColorAt(1.0, c_br)
+            p.setPen(QPen(QBrush(rim_g), 1.25))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPath(clip_path)
+        elif self._kind == "add":
+            bd_col = QColor(self._palette.get("card_border") or self._palette.get("border") or ("#334155" if self._is_dark else "#CBD5E1"))
+            c_hov = QColor(self._primary)
+            rim_c = QColor(
+                int(bd_col.red() + (c_hov.red() - bd_col.red()) * ht),
+                int(bd_col.green() + (c_hov.green() - bd_col.green()) * ht),
+                int(bd_col.blue() + (c_hov.blue() - bd_col.blue()) * ht),
+                int(165 + 75 * ht),
+            )
+            p.setPen(QPen(rim_c, 1.0))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPath(clip_path)
+        elif self._kind == "utility":
+            bd_col = QColor(self._palette.get("card_border") or self._palette.get("border") or ("#334155" if self._is_dark else "#CBD5E1"))
+            c_hov = QColor(self._primary)
+            rim_c = QColor(
+                int(bd_col.red() + (c_hov.red() - bd_col.red()) * ht),
+                int(bd_col.green() + (c_hov.green() - bd_col.green()) * ht),
+                int(bd_col.blue() + (c_hov.blue() - bd_col.blue()) * ht),
+                int(90 + 110 * ht),
+            )
+            p.setPen(QPen(rim_c, 1.0))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPath(clip_path)
+        else:
+            rim_g = QLinearGradient(inner.topLeft(), inner.bottomRight())
+            c_tl = QColor(self._primary)
+            c_tl.setAlpha(int(115 + 95 * ht))
+            c_br = QColor(self._secondary)
+            c_br.setAlpha(int(50 + 95 * ht))
+            rim_g.setColorAt(0.0, c_tl)
+            rim_g.setColorAt(1.0, c_br)
+            p.setPen(QPen(QBrush(rim_g), 1.0))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPath(clip_path)
+
+        # 4. Contenuto (Icona oppure Iniziali gruppo)
+        if self._icon_name:
+            if self._kind == "local":
+                if self._is_dark:
+                    ic_col = "#FFFFFF" if (is_lit or ht > 0.4) else "#CBD5E1"
+                else:
+                    ic_col = self._primary.darker(155).name() if is_lit else "#334155"
+            elif self._kind == "add":
+                ic_col = self._primary.name() if ht > 0.35 else (self._palette.get("subtitle") or ("#94A3B8" if self._is_dark else "#475569"))
+            else:
+                if self._active or ht > 0.45:
+                    ic_col = "#FFFFFF" if self._is_dark and self._active else self._primary.name()
+                else:
+                    ic_col = self._palette.get("subtitle") or ("#94A3B8" if self._is_dark else "#475569")
+            pm = self._get_cached_icon_pixmap(ic_col)
+            if not pm.isNull():
+                px = cx - pm.width() / 2.0
+                py = cy - pm.height() / 2.0
+                p.drawPixmap(QPointF(px, py), pm)
+        else:
+            txt = self.text()
+            f = QFont("Segoe UI")
+            f.setPointSizeF(11.5 if self._active else 9.5)
+            f.setWeight(QFont.Weight.Bold if self._active else QFont.Weight.DemiBold)
+            f.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 104.0)
+            p.setFont(f)
+
+            if is_lit or self._is_dark:
+                p.setPen(QColor(0, 0, 0, 90))
+                p.drawText(inner.translated(0.0, 1.0), Qt.AlignmentFlag.AlignCenter, txt)
+                txt_col = QColor("#FFFFFF") if (is_lit or ht > 0.45) else QColor(self._palette.get("title") or "#F1F5F9")
+            else:
+                if ht > 0.65:
+                    txt_col = QColor("#FFFFFF")
+                else:
+                    txt_col = self._primary.darker(185)
+            p.setPen(txt_col)
+            p.drawText(inner, Qt.AlignmentFlag.AlignCenter, txt)
 
     @staticmethod
     def _extract_payload(mime) -> Optional[Dict[str, Any]]:
@@ -544,28 +1049,30 @@ class _RailDropButton(QPushButton):
         return None
 
     def dragEnterEvent(self, event):
-        if self._extract_payload(event.mimeData()) is not None:
-            if self._drop_hover_qss:
-                self.setStyleSheet(self._drop_hover_qss)
+        if self.acceptDrops() and self._extract_payload(event.mimeData()) is not None:
+            self._drop_hover = True
+            self.update()
             event.acceptProposedAction()
             return
         super().dragEnterEvent(event)
 
     def dragMoveEvent(self, event):
-        if self._extract_payload(event.mimeData()) is not None:
+        if self.acceptDrops() and self._extract_payload(event.mimeData()) is not None:
             event.acceptProposedAction()
             return
         super().dragMoveEvent(event)
 
     def dragLeaveEvent(self, event):
-        if self._normal_qss:
-            self.setStyleSheet(self._normal_qss)
+        if self._drop_hover:
+            self._drop_hover = False
+            self.update()
         super().dragLeaveEvent(event)
 
     def dropEvent(self, event):
-        if self._normal_qss:
-            self.setStyleSheet(self._normal_qss)
-        payload = self._extract_payload(event.mimeData())
+        if self._drop_hover:
+            self._drop_hover = False
+            self.update()
+        payload = self._extract_payload(event.mimeData()) if self.acceptDrops() else None
         if payload is not None:
             self.payloadDropped.emit(self.target_group_id, payload)
             event.acceptProposedAction()
@@ -573,11 +1080,15 @@ class _RailDropButton(QPushButton):
         super().dropEvent(event)
 
 
+_RailDropButton = _RailOrbButton
+
+
 class GroupDiscordRail(QFrame):
-    """Barra verticale stile Discord sul lato destro di FlowNotes per cambiare rapidamente gruppo."""
+    """Barra verticale stile Discord/Orb-Glass sul lato sinistro di FlowNotes per cambiare gruppo."""
 
     workspaceSelected = pyqtSignal(object)  # None (Locale) oppure group_id (int)
     graphRequested = pyqtSignal()
+    flashcardsRequested = pyqtSignal()
     joinOrCreateRequested = pyqtSignal()
     changeGroupColorRequested = pyqtSignal(int, str)
     openGroupBoardRequested = pyqtSignal(int)
@@ -586,7 +1097,7 @@ class GroupDiscordRail(QFrame):
 
     _ACTIVE_SIZE = 46
     _INACTIVE_SIZE = 36
-    _GRAPH_SIZE = 28
+    _UTILITY_SIZE = 34
 
     def __init__(self, theme_key: str = "obsidian", is_dark: bool = True, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -596,62 +1107,46 @@ class GroupDiscordRail(QFrame):
         self._groups: List[Dict[str, Any]] = []
         self._active_group_id: Optional[int] = None
         self._graph_active: bool = False
+        self._flashcards_active: bool = False
         self._last_render_sig: Optional[tuple] = None
 
         self.setObjectName("NKGroupDiscordRail")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setFixedWidth(58)
+        self.setFixedWidth(62)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 10, 0, 10)
         root.setSpacing(8)
         root.setAlignment(Qt.AlignmentFlag.AlignHCenter)
 
-        # Bottone Quaderno Locale (centrato con pillola laterale)
+        # Bottone Quaderno Locale (centrato con capsula luminosa sul bordo sinistro)
         loc_row = QWidget(self)
-        loc_row.setFixedWidth(56)
+        loc_row.setFixedWidth(60)
+        loc_row.setStyleSheet("background: transparent;")
         loc_lay = QHBoxLayout(loc_row)
-        loc_lay.setContentsMargins(2, 0, 2, 0)
+        loc_lay.setContentsMargins(0, 0, 2, 0)
         loc_lay.setSpacing(2)
+        self.local_pill = _RailIndicatorPill(height=self._ACTIVE_SIZE, parent=loc_row)
+        loc_lay.addWidget(self.local_pill)
         loc_lay.addStretch(1)
-        self.local_btn = _RailDropButton("", target_group_id=None, parent=loc_row)
+        self.local_btn = _RailOrbButton("", target_group_id=None, kind="local", accept_drops=True, parent=loc_row)
         self.local_btn.setObjectName("NKRailLocalBtn")
         self.local_btn.setFixedSize(self._ACTIVE_SIZE, self._ACTIVE_SIZE)
         self.local_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.local_btn.setToolTip("Il mio Quaderno (Locale)\nTrascina qui una nota di gruppo per copiarla nel Quaderno")
         self.local_btn.clicked.connect(lambda: self.workspaceSelected.emit(None))
         self.local_btn.payloadDropped.connect(self.nodeDroppedOnWorkspace.emit)
+        self.local_btn.hoverChanged.connect(self.local_pill.set_hovered)
         loc_lay.addWidget(self.local_btn)
         loc_lay.addStretch(1)
-        self.local_pill = QFrame(loc_row)
-        self.local_pill.setFixedSize(3, 24)
-        loc_lay.addWidget(self.local_pill)
+        loc_right_spacer = QWidget(loc_row)
+        loc_right_spacer.setFixedSize(5, 24)
+        loc_right_spacer.setStyleSheet("background: transparent;")
+        loc_lay.addWidget(loc_right_spacer)
         root.addWidget(loc_row, 0, Qt.AlignmentFlag.AlignHCenter)
 
-        # Tasto Grafo piccolo e discreto appena sotto la cartella locale
-        graph_row = QWidget(self)
-        graph_row.setFixedWidth(56)
-        graph_row.setStyleSheet("background: transparent;")
-        graph_lay = QHBoxLayout(graph_row)
-        graph_lay.setContentsMargins(2, 0, 2, 0)
-        graph_lay.setSpacing(2)
-        graph_lay.addStretch(1)
-        self.graph_btn = QPushButton("", graph_row)
-        self.graph_btn.setObjectName("NKRailGraphBtn")
-        self.graph_btn.setFixedSize(self._GRAPH_SIZE, self._GRAPH_SIZE)
-        self.graph_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.graph_btn.setToolTip("Grafo Concettuale — Visualizza i collegamenti tra le note")
-        self.graph_btn.clicked.connect(self.graphRequested.emit)
-        graph_lay.addWidget(self.graph_btn)
-        graph_lay.addStretch(1)
-        graph_spacer = QWidget(graph_row)
-        graph_spacer.setFixedSize(3, 16)
-        graph_spacer.setStyleSheet("background: transparent;")
-        graph_lay.addWidget(graph_spacer)
-        root.addWidget(graph_row, 0, Qt.AlignmentFlag.AlignHCenter)
-
         self._top_sep = QFrame(self)
-        self._top_sep.setFixedSize(28, 1)
+        self._top_sep.setFixedSize(24, 1)
         root.addWidget(self._top_sep, 0, Qt.AlignmentFlag.AlignHCenter)
 
         self.groups_scroll = QScrollArea(self)
@@ -670,15 +1165,19 @@ class GroupDiscordRail(QFrame):
         self.groups_scroll.setWidget(self.groups_inner)
         root.addWidget(self.groups_scroll, 1)
 
-        # Bottone "+" posizionato subito sotto all'elenco gruppi (stile Discord)
+        # Bottone "+" posizionato subito sotto all'elenco gruppi
         self._add_row = QWidget(self.groups_inner)
-        self._add_row.setFixedWidth(56)
+        self._add_row.setFixedWidth(60)
         self._add_row.setStyleSheet("background: transparent;")
         add_lay = QHBoxLayout(self._add_row)
-        add_lay.setContentsMargins(2, 0, 2, 0)
+        add_lay.setContentsMargins(0, 0, 2, 0)
         add_lay.setSpacing(2)
+        add_left_spacer = QWidget(self._add_row)
+        add_left_spacer.setFixedSize(5, 24)
+        add_left_spacer.setStyleSheet("background: transparent;")
+        add_lay.addWidget(add_left_spacer)
         add_lay.addStretch(1)
-        self.add_btn = QPushButton(self._add_row)
+        self.add_btn = _RailOrbButton("", target_group_id=None, kind="add", accept_drops=False, parent=self._add_row)
         self.add_btn.setObjectName("NKRailAddBtn")
         self.add_btn.setFixedSize(self._INACTIVE_SIZE, self._INACTIVE_SIZE)
         self.add_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -686,10 +1185,39 @@ class GroupDiscordRail(QFrame):
         self.add_btn.clicked.connect(self.joinOrCreateRequested.emit)
         add_lay.addWidget(self.add_btn)
         add_lay.addStretch(1)
-        add_spacer = QWidget(self._add_row)
-        add_spacer.setFixedSize(3, 24)
-        add_spacer.setStyleSheet("background: transparent;")
-        add_lay.addWidget(add_spacer)
+        add_right_spacer = QWidget(self._add_row)
+        add_right_spacer.setFixedSize(5, 24)
+        add_right_spacer.setStyleSheet("background: transparent;")
+        add_lay.addWidget(add_right_spacer)
+
+        # Utility compatta in fondo al rail: Flashcard
+        self._bottom_sep = QFrame(self)
+        self._bottom_sep.setFixedSize(24, 1)
+        root.addWidget(self._bottom_sep, 0, Qt.AlignmentFlag.AlignHCenter)
+
+        fc_row = QWidget(self)
+        fc_row.setFixedWidth(60)
+        fc_row.setStyleSheet("background: transparent;")
+        fc_lay = QHBoxLayout(fc_row)
+        fc_lay.setContentsMargins(0, 0, 2, 0)
+        fc_lay.setSpacing(2)
+        self.fc_pill = _RailIndicatorPill(height=self._UTILITY_SIZE, parent=fc_row)
+        fc_lay.addWidget(self.fc_pill)
+        fc_lay.addStretch(1)
+        self.flashcards_btn = _RailOrbButton("", target_group_id=None, kind="utility", accept_drops=False, parent=fc_row)
+        self.flashcards_btn.setObjectName("NKRailFlashcardsBtn")
+        self.flashcards_btn.setFixedSize(self._UTILITY_SIZE, self._UTILITY_SIZE)
+        self.flashcards_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.flashcards_btn.setToolTip("Flashcard — Ripasso attivo")
+        self.flashcards_btn.clicked.connect(self.flashcardsRequested.emit)
+        self.flashcards_btn.hoverChanged.connect(self.fc_pill.set_hovered)
+        fc_lay.addWidget(self.flashcards_btn)
+        fc_lay.addStretch(1)
+        fc_right_spacer = QWidget(fc_row)
+        fc_right_spacer.setFixedSize(5, 20)
+        fc_right_spacer.setStyleSheet("background: transparent;")
+        fc_lay.addWidget(fc_right_spacer)
+        root.addWidget(fc_row, 0, Qt.AlignmentFlag.AlignHCenter)
 
         self._apply_rail_chrome()
 
@@ -698,29 +1226,24 @@ class GroupDiscordRail(QFrame):
 
     def set_graph_active(self, active: bool):
         self._graph_active = bool(active)
-        self._apply_graph_btn_style()
 
-    def _apply_graph_btn_style(self):
+    def set_flashcards_active(self, active: bool):
+        self._flashcards_active = bool(active)
+        self._apply_flashcards_btn_style()
+
+    def _apply_flashcards_btn_style(self):
         p = self._palette
         accent = p.get("accent") or DEFAULT_GROUP_COLOR
-        hover = p.get("nav_hover") or ("rgba(255,255,255,0.08)" if self._is_dark else "rgba(15,23,42,0.07)")
-        sz = self._GRAPH_SIZE
-        self.graph_btn.setIcon(
-            get_icon("graph", theme_key=self._theme_key, role="accent" if self._graph_active else "subtitle", size=14)
+        self.flashcards_btn.configure_orb(
+            primary_hex=accent,
+            active=self._flashcards_active,
+            is_dark=self._is_dark,
+            icon_name="cards",
+            icon_size=16,
+            theme_key=self._theme_key,
+            palette=p,
         )
-        if self._graph_active:
-            self.graph_btn.setStyleSheet(
-                f"QPushButton#NKRailGraphBtn {{ background-color: {_hex_to_rgba(accent, 0.20)}; "
-                f"border: 1px solid {_hex_to_rgba(accent, 0.65)}; border-radius: 8px; "
-                f"min-width: {sz}px; max-width: {sz}px; min-height: {sz}px; max-height: {sz}px; padding: 0px; }}"
-            )
-        else:
-            self.graph_btn.setStyleSheet(
-                f"QPushButton#NKRailGraphBtn {{ background-color: transparent; border: 1px solid transparent; "
-                f"border-radius: 8px; min-width: {sz}px; max-width: {sz}px; "
-                f"min-height: {sz}px; max-height: {sz}px; padding: 0px; }}"
-                f"QPushButton#NKRailGraphBtn:hover {{ background-color: {hover}; }}"
-            )
+        self.fc_pill.set_state(accent, active=self._flashcards_active, hovered=self.fc_pill._hovered)
 
     def set_theme(self, theme_key: str, palette: Dict[str, str], is_dark: Optional[bool] = None):
         self._theme_key = theme_key
@@ -751,64 +1274,44 @@ class GroupDiscordRail(QFrame):
         bg = p.get("sidebar_bg") or p.get("nav_bg") or ("#0D1117" if self._is_dark else "#ECEFF5")
         bd = p.get("card_border") or p.get("border") or ("#2A3342" if self._is_dark else "#D8DEE9")
         accent = p.get("accent") or DEFAULT_GROUP_COLOR
-        hover = p.get("nav_hover") or ("rgba(255,255,255,0.09)" if self._is_dark else "rgba(15,23,42,0.08)")
-        card_bg = p.get("card_bg") or ("#161B24" if self._is_dark else "#FFFFFF")
+        sep_col = "rgba(148, 163, 184, 0.22)" if self._is_dark else "rgba(15, 23, 42, 0.12)"
 
         self.setStyleSheet(
-            f"QFrame#NKGroupDiscordRail {{ background-color: {bg}; border-left: 1px solid {bd}; }}"
+            f"QFrame#NKGroupDiscordRail {{ background-color: {bg}; border-right: 1px solid {bd}; }}"
         )
-        self._top_sep.setStyleSheet(f"background-color: {bd}; border: none;")
-        sz = self._INACTIVE_SIZE
-        rad = sz // 2
-        self.add_btn.setIcon(get_icon("plus", theme_key=self._theme_key, role="accent", size=15))
-        self.add_btn.setStyleSheet(
-            f"QPushButton#NKRailAddBtn {{ background-color: {card_bg}; border: 1px solid {bd}; "
-            f"border-radius: {rad}px; min-width: {sz}px; max-width: {sz}px; "
-            f"min-height: {sz}px; max-height: {sz}px; padding: 0px; }}"
-            f"QPushButton#NKRailAddBtn:hover {{ background-color: {hover}; border-color: {accent}; border-radius: 13px; }}"
+        self._top_sep.setStyleSheet(f"background-color: {sep_col}; border: none;")
+        self._bottom_sep.setStyleSheet(f"background-color: {sep_col}; border: none;")
+        self.add_btn.configure_orb(
+            primary_hex=accent,
+            active=False,
+            is_dark=self._is_dark,
+            icon_name="plus",
+            icon_size=15,
+            theme_key=self._theme_key,
+            palette=p,
         )
-        self._apply_graph_btn_style()
+        self._apply_flashcards_btn_style()
 
     def _rebuild_items(self):
         p = self._palette
         accent = p.get("accent") or DEFAULT_GROUP_COLOR
-        card_bg = p.get("card_bg") or ("#161B24" if self._is_dark else "#FFFFFF")
-        bd = p.get("card_border") or p.get("border") or ("#2A3342" if self._is_dark else "#D8DEE9")
-        fg = p.get("title") or ("#F8FAFC" if self._is_dark else "#0F172A")
-        ring_col = "#FFFFFF" if self._is_dark else "#0F172A"
 
-        # Update Quaderno Locale button (46x46 attivo, 36x36 inattivo)
+        # Update Quaderno Locale Orb button (46x46 attivo, 36x36 inattivo)
         is_loc_active = (self._active_group_id is None)
         loc_sz = self._ACTIVE_SIZE if is_loc_active else self._INACTIVE_SIZE
         self.local_btn.setFixedSize(loc_sz, loc_sz)
-        self.local_btn.setIcon(
-            get_icon("notes", theme_key=self._theme_key, role="accent" if is_loc_active else "subtitle", size=19 if is_loc_active else 15)
+        self.local_pill.setFixedSize(5, loc_sz)
+        self.local_btn.configure_orb(
+            primary_hex=accent,
+            secondary_hex="#A855F7",
+            active=is_loc_active,
+            is_dark=self._is_dark,
+            icon_name="notes",
+            icon_size=19 if is_loc_active else 15,
+            theme_key=self._theme_key,
+            palette=p,
         )
-        loc_drop_qss = (
-            f"QPushButton#NKRailLocalBtn {{ background-color: {_hex_to_rgba(accent, 0.36)}; "
-            f"border: 2px dashed {accent}; border-radius: 14px; "
-            f"min-width: {loc_sz}px; max-width: {loc_sz}px; min-height: {loc_sz}px; max-height: {loc_sz}px; padding: 0px; }}"
-        )
-        if is_loc_active:
-            loc_qss = (
-                f"QPushButton#NKRailLocalBtn {{ background-color: {_hex_to_rgba(accent, 0.18)}; "
-                f"border: 1.5px solid {_hex_to_rgba(accent, 0.72)}; border-radius: 13px; "
-                f"min-width: {loc_sz}px; max-width: {loc_sz}px; min-height: {loc_sz}px; max-height: {loc_sz}px; padding: 0px; }}"
-            )
-            self.local_pill.setFixedSize(3, 24)
-            self.local_pill.setStyleSheet(f"background-color: {accent}; border: none; border-radius: 1px;")
-            self.local_pill.show()
-        else:
-            loc_rad = loc_sz // 2
-            loc_qss = (
-                f"QPushButton#NKRailLocalBtn {{ background-color: {card_bg}; "
-                f"border: 1px solid transparent; border-radius: {loc_rad}px; "
-                f"min-width: {loc_sz}px; max-width: {loc_sz}px; min-height: {loc_sz}px; max-height: {loc_sz}px; padding: 0px; }}"
-                f"QPushButton#NKRailLocalBtn:hover {{ border-color: {_hex_to_rgba(accent, 0.65)}; border-radius: 12px; }}"
-            )
-            self.local_pill.setFixedSize(3, 6)
-            self.local_pill.setStyleSheet("background-color: transparent; border: none;")
-        self.local_btn.set_drop_styles(loc_qss, loc_drop_qss)
+        self.local_pill.set_state(accent, active=is_loc_active, hovered=False)
 
         # Stacca _add_row prima di svuotare le righe gruppi così non viene distrutto
         self.groups_vbox.removeWidget(self._add_row)
@@ -827,17 +1330,20 @@ class GroupDiscordRail(QFrame):
             src_lbl = "Cartella Locale" if (g.get("local_fallback_path") or "").strip() else "Google Drive"
             is_active = (self._active_group_id is not None and int(self._active_group_id) == gid)
             btn_sz = self._ACTIVE_SIZE if is_active else self._INACTIVE_SIZE
-            btn_rad = 13 if is_active else (btn_sz // 2)
 
             row = QWidget(self.groups_inner)
-            row.setFixedWidth(56)
+            row.setFixedWidth(60)
             row.setStyleSheet("background: transparent;")
             rl = QHBoxLayout(row)
-            rl.setContentsMargins(2, 0, 2, 0)
+            rl.setContentsMargins(0, 0, 2, 0)
             rl.setSpacing(2)
+
+            pill = _RailIndicatorPill(height=btn_sz, parent=row)
+            pill.set_state(gcol, active=is_active, hovered=False)
+            rl.addWidget(pill)
             rl.addStretch(1)
 
-            btn = _RailDropButton(_group_initials(gname), target_group_id=gid, parent=row)
+            btn = _RailOrbButton(_group_initials(gname), target_group_id=gid, kind="group", accept_drops=True, parent=row)
             btn.setObjectName("NKRailGroupBtn")
             btn.setProperty("group_id", gid)
             btn.setFixedSize(btn_sz, btn_sz)
@@ -846,31 +1352,17 @@ class GroupDiscordRail(QFrame):
                 f"{gname}\nRuolo: {role_lbl}\nSorgente: {src_lbl}\n"
                 "Trascina qui una nota per pubblicarla o spostarla in questo gruppo"
             )
-            drop_qss = (
-                f"QPushButton#NKRailGroupBtn {{ background-color: {gcol}; color: #FFFFFF; "
-                f"border: 2px dashed {ring_col}; border-radius: 13px; "
-                f"font-size: 13.5px; font-weight: 800; min-width: {btn_sz}px; max-width: {btn_sz}px; "
-                f"min-height: {btn_sz}px; max-height: {btn_sz}px; padding: 0px; }}"
+            btn.configure_orb(
+                primary_hex=gcol,
+                active=is_active,
+                is_dark=self._is_dark,
+                icon_name=None,
+                theme_key=self._theme_key,
+                palette=p,
             )
-            if is_active:
-                normal_qss = (
-                    f"QPushButton#NKRailGroupBtn {{ background-color: {gcol}; color: #FFFFFF; "
-                    f"border: 1.5px solid {ring_col}; border-radius: {btn_rad}px; "
-                    f"font-size: 14px; font-weight: 800; min-width: {btn_sz}px; max-width: {btn_sz}px; "
-                    f"min-height: {btn_sz}px; max-height: {btn_sz}px; padding: 0px; }}"
-                )
-            else:
-                normal_qss = (
-                    f"QPushButton#NKRailGroupBtn {{ background-color: {_hex_to_rgba(gcol, 0.16)}; color: {fg}; "
-                    f"border: 1.5px solid {_hex_to_rgba(gcol, 0.65)}; border-radius: {btn_rad}px; "
-                    f"font-size: 11px; font-weight: 700; min-width: {btn_sz}px; max-width: {btn_sz}px; "
-                    f"min-height: {btn_sz}px; max-height: {btn_sz}px; padding: 0px; }}"
-                    f"QPushButton#NKRailGroupBtn:hover {{ background-color: {gcol}; color: #FFFFFF; "
-                    "border-radius: 12px; }"
-                )
-            btn.set_drop_styles(normal_qss, drop_qss)
             btn.clicked.connect(lambda _chk=False, target_id=gid: self.workspaceSelected.emit(target_id))
             btn.payloadDropped.connect(self.nodeDroppedOnWorkspace.emit)
+            btn.hoverChanged.connect(pill.set_hovered)
             btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             btn.customContextMenuRequested.connect(
                 lambda pos, target_g=dict(g), src_btn=btn: self._open_group_context_menu(target_g, src_btn.mapToGlobal(pos))
@@ -878,13 +1370,10 @@ class GroupDiscordRail(QFrame):
             rl.addWidget(btn)
             rl.addStretch(1)
 
-            pill = QFrame(row)
-            pill.setFixedSize(3, 24 if is_active else 6)
-            if is_active:
-                pill.setStyleSheet(f"background-color: {gcol}; border: none; border-radius: 1px;")
-            else:
-                pill.setStyleSheet(f"background-color: {_hex_to_rgba(gcol, 0.40)}; border: none; border-radius: 1px;")
-            rl.addWidget(pill)
+            right_spacer = QWidget(row)
+            right_spacer.setFixedSize(5, btn_sz)
+            right_spacer.setStyleSheet("background: transparent;")
+            rl.addWidget(right_spacer)
 
             self.groups_vbox.addWidget(row)
 

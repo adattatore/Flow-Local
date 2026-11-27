@@ -326,7 +326,7 @@ class SamsungNotesTreeWidget(QTreeWidget):
             item = self.itemAt(event.pos())
             if dist < QApplication.startDragDistance() and item is not None and item is self._left_press_item:
                 data = item.data(0, ROLE_NODE_DATA)
-                if data and data[0] in ("note", "trashed_note", "group_note", "group_board", "todos"):
+                if data and data[0] in ("note", "trashed_note", "group_note", "group_board", "todos", "graph"):
                     self.nodeLeftClicked.emit(data)
             self._left_press_pos = None
             self._left_press_item = None
