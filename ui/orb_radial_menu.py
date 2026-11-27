@@ -149,6 +149,9 @@ class InAppVoiceOrbWidget(QWidget):
         self._plasma_phase: float = 0.0
         self._orb_scale: float = 1.0
         self.current_color: QColor = QColor("#38BDF8")
+        self._ignition_start: float = 0.0
+        self._ignition_duration: float = 0.58
+        self._ignition_intensity: float = 1.0
 
         self._orb_cx: float = 150.0
         self._orb_cy: float = 26.0
@@ -198,6 +201,17 @@ class InAppVoiceOrbWidget(QWidget):
 
     def set_radial_menu(self, menu: Optional[Any]):
         self._radial_menu = menu
+
+    def play_startup_ignition(self, intensity: float = 1.0, duration_s: float = 0.58):
+        """Esegue un breve impulso luminoso di accensione sull'Orb in-app senza rubare focus."""
+        if self.state != "IDLE":
+            return
+        self._ignition_start = time.perf_counter()
+        self._ignition_duration = max(0.15, float(duration_s))
+        self._ignition_intensity = max(0.2, min(1.5, float(intensity)))
+        if not self._timer.isActive():
+            self._timer.start(16)
+        self.update()
 
     def plasma_phase(self) -> float:
         return self._plasma_phase
@@ -345,6 +359,16 @@ class InAppVoiceOrbWidget(QWidget):
         target_toast = 1.0 if is_toast_active else 0.0
         target_scale = 1.08 if (self._hovered or self._menu_open_factor > 0.2) and self.state == "IDLE" else 1.0
 
+        ignition_pulse = 0.0
+        if self._ignition_start > 0.0:
+            p = (time.perf_counter() - self._ignition_start) / self._ignition_duration
+            if p >= 1.0:
+                self._ignition_start = 0.0
+            else:
+                ignition_pulse = math.sin(math.pi * max(0.0, p)) * self._ignition_intensity
+                if self.state == "IDLE":
+                    target_scale = max(target_scale, 1.0 + 0.18 * ignition_pulse)
+
         self.wave_envelope += (target_wave - self.wave_envelope) * 0.24
         self.spinner_opacity += (target_spin - self.spinner_opacity) * 0.24
         self.badge_opacity += (target_badge - self.badge_opacity) * 0.24
@@ -362,7 +386,12 @@ class InAppVoiceOrbWidget(QWidget):
         elif is_processing:
             self._plasma_phase += 0.045
         else:
-            self._plasma_phase += 0.024 + 0.025 * self._menu_open_factor + (0.012 if self._hovered else 0.0)
+            self._plasma_phase += (
+                0.024
+                + 0.025 * self._menu_open_factor
+                + (0.012 if self._hovered else 0.0)
+                + 0.095 * ignition_pulse
+            )
 
         if not is_toast_active and self.toast_opacity < 0.03 and self.toast_message:
             self.toast_message = ""
@@ -404,6 +433,22 @@ class InAppVoiceOrbWidget(QWidget):
 
         cx = self._orb_cx
         cy = self._orb_cy + (0.0 if self._side_mode else 6.0 * active_mix)
+
+        if self._ignition_start > 0.0:
+            p = (time.perf_counter() - self._ignition_start) / self._ignition_duration
+            if 0.0 <= p < 1.0:
+                pulse = math.sin(math.pi * p) * self._ignition_intensity
+                glow_r = core_radius * (2.2 + 0.65 * pulse)
+                painter.save()
+                painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Screen)
+                painter.setPen(Qt.PenStyle.NoPen)
+                ig_grad = QRadialGradient(cx, cy, glow_r)
+                ig_grad.setColorAt(0.0, QColor(56, 189, 248, min(95, int(75 * pulse))))
+                ig_grad.setColorAt(0.5, QColor(168, 85, 247, min(70, int(48 * pulse))))
+                ig_grad.setColorAt(1.0, QColor(16, 185, 129, 0))
+                painter.setBrush(ig_grad)
+                painter.drawEllipse(QPointF(cx, cy), glow_r, glow_r)
+                painter.restore()
 
         paint_voice_orb_body(
             painter,

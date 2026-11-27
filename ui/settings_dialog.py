@@ -37,6 +37,15 @@ from core.paths import get_resource_path
 from ui.themes import FONT_PRESETS, GPU_AVAILABLE
 from ui.theme_widgets import ThemePreviewButton, _make_button, _make_divider, _make_label
 from ui.icons import apply_win11_titlebar, get_icon, get_pixmap
+from ui.welcome_splash import (
+    DEFAULT_STARTUP_ANIMATION,
+    STARTUP_ANIMATION_MODES,
+    STARTUP_ANIMATION_SETTING_KEY,
+    StartupAnimationPreviewWidget,
+    get_saved_startup_animation_mode,
+    normalize_startup_animation_mode,
+    show_startup_welcome,
+)
 
 
 _SYMBOLIC_FONT_EXACT = {
@@ -641,6 +650,70 @@ class HubSettingsDialog(QDialog):
         fn_sec.addWidget(self.auto_title_chk)
 
         layout.addLayout(fn_sec)
+
+        layout.addWidget(_make_divider())
+
+        # 4. Animazione di Avvio con selettore e anteprima live
+        anim_sec = QVBoxLayout()
+        anim_sec.setSpacing(10)
+        anim_sec.addWidget(_make_label("Animazione di Avvio", "CardTitle"))
+        anim_sec.addWidget(
+            _make_label(
+                "Scegli come si presenta FlowLocal quando avvii l'app: tutte le modalità restano trasparenti ai click e non bloccano la scrittura.",
+                "PageSubtitle",
+                wrap=True,
+            )
+        )
+
+        self._selected_startup_anim = get_saved_startup_animation_mode()
+        self.startup_anim_preview = StartupAnimationPreviewWidget(
+            mode=self._selected_startup_anim,
+            theme_key=self.hub._current_theme,
+            palette=self.hub._active_palette(),
+            is_dark=self.hub._active_is_dark(),
+        )
+        anim_sec.addWidget(self.startup_anim_preview)
+
+        self._startup_anim_grp = QButtonGroup(self)
+        self._startup_anim_grp.setExclusive(True)
+        self._startup_anim_btns: Dict[str, QPushButton] = {}
+        anim_grid = QGridLayout()
+        anim_grid.setSpacing(8)
+        for idx, mode_info in enumerate(STARTUP_ANIMATION_MODES):
+            m_key = mode_info["key"]
+            btn = QPushButton(mode_info["short_label"])
+            btn.setObjectName("FilterPill")
+            btn.setCheckable(True)
+            btn.setChecked(self._selected_startup_anim == m_key)
+            btn.setToolTip(f"{mode_info['label']} ({mode_info['duration_label']}): {mode_info['description']}")
+            btn.setMinimumHeight(32)
+            btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _c=False, k=m_key: self._on_startup_anim_selected(k))
+            self._startup_anim_grp.addButton(btn, idx)
+            self._startup_anim_btns[m_key] = btn
+            anim_grid.addWidget(btn, idx // 3, idx % 3)
+        anim_sec.addLayout(anim_grid)
+
+        anim_footer = QHBoxLayout()
+        anim_footer.setSpacing(10)
+        sel_meta = next((m for m in STARTUP_ANIMATION_MODES if m["key"] == self._selected_startup_anim), STARTUP_ANIMATION_MODES[0])
+        self.startup_anim_desc_lbl = _make_label(sel_meta["description"], "PageSubtitle", wrap=True)
+        anim_footer.addWidget(self.startup_anim_desc_lbl, 1)
+
+        self.startup_anim_replay_btn = _make_button("Riproduci", "ghost")
+        self.startup_anim_replay_btn.setMinimumHeight(32)
+        self.startup_anim_replay_btn.clicked.connect(self.startup_anim_preview.replay)
+        anim_footer.addWidget(self.startup_anim_replay_btn)
+
+        self.startup_anim_test_hub_btn = _make_button("Prova sull'Hub", "primary")
+        self.startup_anim_test_hub_btn.setMinimumHeight(32)
+        self.startup_anim_test_hub_btn.setEnabled(self._selected_startup_anim != "none")
+        self.startup_anim_test_hub_btn.clicked.connect(self._on_preview_startup_on_hub)
+        anim_footer.addWidget(self.startup_anim_test_hub_btn)
+        anim_sec.addLayout(anim_footer)
+
+        layout.addLayout(anim_sec)
         layout.addStretch(1)
         return page
 
@@ -1157,6 +1230,32 @@ class HubSettingsDialog(QDialog):
         self.hub._set_theme(theme_key)
         self.setStyleSheet(self.hub.styleSheet())
         self._refresh_icons()
+        if hasattr(self, "startup_anim_preview"):
+            self.startup_anim_preview.set_theme(
+                theme_key=theme_key,
+                palette=self.hub._active_palette(),
+                is_dark=self.hub._active_is_dark(),
+            )
+
+    def _on_startup_anim_selected(self, mode_key: str):
+        norm_key = normalize_startup_animation_mode(mode_key)
+        self._selected_startup_anim = norm_key
+        db.set_setting(STARTUP_ANIMATION_SETTING_KEY, norm_key)
+        if hasattr(self, "startup_anim_preview"):
+            self.startup_anim_preview.set_mode(norm_key, restart=True)
+        meta = next((m for m in STARTUP_ANIMATION_MODES if m["key"] == norm_key), STARTUP_ANIMATION_MODES[0])
+        if hasattr(self, "startup_anim_desc_lbl"):
+            self.startup_anim_desc_lbl.setText(meta["description"])
+        if hasattr(self, "startup_anim_test_hub_btn"):
+            self.startup_anim_test_hub_btn.setEnabled(norm_key != "none")
+
+    def _on_preview_startup_on_hub(self):
+        show_startup_welcome(
+            orb=getattr(self.hub, "voice_orb", None),
+            hub=self.hub,
+            mode=getattr(self, "_selected_startup_anim", DEFAULT_STARTUP_ANIMATION),
+            preview=True,
+        )
 
     def _on_font_preset_selected(self, preset_key: str):
         if preset_key == "custom":

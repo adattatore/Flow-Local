@@ -272,3 +272,10 @@
 2026-11-27 17:10:31 [INFO] FlowLocal: FlowLocal v3.3.0 avviato su Windows (11, Python 3.12.13)
 2026-11-27 17:10:37 [INFO] httpx2: HTTP Request: GET https://huggingface.co/api/models/mobiuslabsgmbh/faster-whisper-large-v3-turbo/revision/main "HTTP/1.1 307 Temporary Redirect"
 2026-11-27 17:10:37 [INFO] httpx2: HTTP Request: GET https://huggingface.co/api/models/dropbox-dash/faster-whisper-large-v3-turbo/revision/main "HTTP/1.1 200 OK"
+2026-11-27 17:15:24 [INFO] faster_whisper: Processing audio with duration 00:04.200
+2026-11-27 17:15:24 [INFO] faster_whisper: VAD filter removed 00:03.096 of audio
+2026-11-27 17:15:28 [INFO] faster_whisper: Processing audio with duration 00:04.200
+2026-11-27 17:15:28 [INFO] faster_whisper: VAD filter removed 00:02.520 of audio
+2026-11-27 17:29:51 [INFO] FlowLocal: FlowLocal v3.3.0 avviato su Windows (11, Python 3.12.13)
+2026-11-27 17:29:56 [INFO] httpx2: HTTP Request: GET https://huggingface.co/api/models/mobiuslabsgmbh/faster-whisper-large-v3-turbo/revision/main "HTTP/1.1 307 Temporary Redirect"
+2026-11-27 17:29:57 [INFO] httpx2: HTTP Request: GET https://huggingface.co/api/models/dropbox-dash/faster-whisper-large-v3-turbo/revision/main "HTTP/1.1 200 OK"

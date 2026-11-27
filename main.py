@@ -744,9 +744,13 @@ def main():
     tray.setContextMenu(menu)
     tray.activated.connect(lambda reason: toggle_hub() if reason == QSystemTrayIcon.ActivationReason.Trigger else None)
     tray.show()
-    QTimer.singleShot(150, lambda: show_startup_welcome(orb=orb))
     if open_hub_on_startup:
-        QTimer.singleShot(280, toggle_hub)
+        def _open_hub_and_animate():
+            toggle_hub()
+            QTimer.singleShot(90, lambda: show_startup_welcome(orb=orb, hub=hub_ref["hub"]))
+        QTimer.singleShot(120, _open_hub_and_animate)
+    else:
+        QTimer.singleShot(180, lambda: show_startup_welcome(orb=orb, hub=None))
 
     # 5. Dual Key Engine con Hook Globale soppressivo non-bloccante e recovery da standby
     start_key_action_worker(engine)
