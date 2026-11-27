@@ -927,6 +927,48 @@ class HubSettingsDialog(QDialog):
 
         layout.addWidget(_make_label("Audio & Scorciatoie", "PageTitle"))
 
+        # 0. Avvio di Windows, Hub e Indicatore IDLE del Voice Orb
+        startup_sec = QVBoxLayout()
+        startup_sec.setSpacing(10)
+        startup_sec.addWidget(_make_label("Avvio & Voice Orb", "CardTitle"))
+
+        from core.startup_manager import is_windows_autostart_enabled
+        import sys as _sys
+
+        self.autostart_windows_chk = QCheckBox("Avvia FlowLocal automaticamente all'accensione di Windows")
+        if _sys.platform == "win32":
+            win_auto_on = is_windows_autostart_enabled()
+        else:
+            win_auto_on = (db.get_setting("auto_start_windows", "0") or "0").strip() == "1"
+        self.autostart_windows_chk.setChecked(win_auto_on)
+        self.autostart_windows_chk.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.autostart_windows_chk.toggled.connect(self._on_autostart_windows_toggled)
+        startup_sec.addWidget(self.autostart_windows_chk)
+
+        self.autostart_status_lbl = _make_label("", "PageSubtitle", wrap=True)
+        self.autostart_status_lbl.setVisible(False)
+        startup_sec.addWidget(self.autostart_status_lbl)
+
+        self.open_hub_startup_chk = QCheckBox("Apri automaticamente la finestra FlowLocal Hub all'avvio")
+        self.open_hub_startup_chk.setChecked((db.get_setting("open_hub_on_startup", "1") or "1").strip() == "1")
+        self.open_hub_startup_chk.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.open_hub_startup_chk.toggled.connect(
+            lambda chk: db.set_setting("open_hub_on_startup", "1" if chk else "0")
+        )
+        startup_sec.addWidget(self.open_hub_startup_chk)
+
+        self.voice_orb_idle_chk = QCheckBox("Mostra l'indicatore Voice Orb sullo schermo quando in attesa (IDLE)")
+        self.voice_orb_idle_chk.setToolTip(
+            "Quando attivo, una discreta pillola Orb resta visibile sullo schermo per mostrare che la dettatura è pronta."
+        )
+        self.voice_orb_idle_chk.setChecked((db.get_setting("voice_orb_show_idle", "0") or "0").strip() == "1")
+        self.voice_orb_idle_chk.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.voice_orb_idle_chk.toggled.connect(self._on_voice_orb_idle_toggled)
+        startup_sec.addWidget(self.voice_orb_idle_chk)
+
+        layout.addLayout(startup_sec)
+        layout.addWidget(_make_divider())
+
         # 1. Audio & Feedback
         audio_sec = QVBoxLayout()
         audio_sec.setSpacing(10)
@@ -1073,6 +1115,25 @@ class HubSettingsDialog(QDialog):
     # -----------------------------------------------------------------
     # HANDLERS
     # -----------------------------------------------------------------
+    def _on_autostart_windows_toggled(self, checked: bool):
+        from core.startup_manager import set_windows_autostart_enabled
+
+        ok, msg = set_windows_autostart_enabled(bool(checked))
+        db.set_setting("auto_start_windows", "1" if (checked and ok) else "0")
+        if hasattr(self, "autostart_status_lbl"):
+            if ok:
+                self.autostart_status_lbl.setVisible(False)
+                self.autostart_status_lbl.setText("")
+            else:
+                self.autostart_status_lbl.setText(f"Nota avvio automatico: {msg}")
+                self.autostart_status_lbl.setVisible(True)
+
+    def _on_voice_orb_idle_toggled(self, checked: bool):
+        db.set_setting("voice_orb_show_idle", "1" if checked else "0")
+        orb = getattr(self.hub, "voice_orb", None)
+        if orb is not None and hasattr(orb, "set_show_idle"):
+            orb.set_show_idle(bool(checked))
+
     def _on_auto_duck_toggled(self, checked: bool):
         audio_ducker.set_enabled(bool(checked))
         if hasattr(self.hub, "styles_auto_duck_chk") and self.hub.styles_auto_duck_chk is not None:

@@ -476,12 +476,13 @@ class _BaseChannelWidget(QWidget):
 # 1. CANALE BACHECA POST (posts)
 # ==============================================================================
 class GroupPostsChannelWidget(_BaseChannelWidget):
-    """Feed asincrono di post con tag, pin, Markdown + LaTeX e commenti inline."""
+    """Feed asincrono di post con tag, pin, modifica, Markdown + LaTeX e commenti inline."""
 
-    createPostRequested = pyqtSignal(str, str, str)  # title, body, tag
-    addCommentRequested = pyqtSignal(str, str)       # post_id, body
-    togglePinPostRequested = pyqtSignal(str)         # post_id
-    deletePostRequested = pyqtSignal(str)            # post_id
+    createPostRequested = pyqtSignal(str, str, str)     # title, body, tag
+    editPostRequested = pyqtSignal(str, str, str, str)  # post_id, title, body, tag
+    addCommentRequested = pyqtSignal(str, str)          # post_id, body
+    togglePinPostRequested = pyqtSignal(str)            # post_id
+    deletePostRequested = pyqtSignal(str)               # post_id
 
     _TAGS = ["Discussione", "Avviso", "Domanda", "Appunti", "Risorsa", "Aggiornamento"]
 
@@ -497,6 +498,7 @@ class GroupPostsChannelWidget(_BaseChannelWidget):
         self._posts: List[Dict[str, Any]] = []
         self._expanded_comments_for: set[str] = set()
         self._reply_target_post_id: str = ""
+        self._editing_post_id: str = ""
 
         self._btn_toggle_composer = QPushButton(" Nuovo Post")
         self._btn_toggle_composer.setObjectName("PrimaryBtn")
@@ -543,7 +545,7 @@ class GroupPostsChannelWidget(_BaseChannelWidget):
         comp_foot.addStretch(1)
         self._btn_cancel_post = QPushButton("Annulla")
         self._btn_cancel_post.setMinimumHeight(34)
-        self._btn_cancel_post.clicked.connect(lambda: self._composer_frame.setVisible(False))
+        self._btn_cancel_post.clicked.connect(self._cancel_composer)
         comp_foot.addWidget(self._btn_cancel_post)
 
         self._btn_submit_post = QPushButton("Pubblica Post")
@@ -609,14 +611,53 @@ class GroupPostsChannelWidget(_BaseChannelWidget):
         self._btn_toggle_composer.setIcon(get_icon("plus", theme_key=self._theme_key, role="on_accent", size=14))
         self._render_posts()
 
+    def _can_edit_post(self, post: Dict[str, Any]) -> bool:
+        if self._is_admin:
+            return True
+        cur = (self._current_author or "").strip().lower()
+        aut = (post.get("author_name") or "").strip().lower()
+        return bool(cur and aut and cur == aut)
+
     def _toggle_composer(self):
-        if not self._can_write:
+        if not self._can_write and not self._editing_post_id:
             QMessageBox.information(self, "Canale in sola lettura", "Solo gli Amministratori possono pubblicare in questo canale.")
             return
+        if self._editing_post_id:
+            self._editing_post_id = ""
+            self.post_title_input.clear()
+            self.post_body_input.clear()
+            self.post_tag_combo.setCurrentIndex(0)
+            self._btn_submit_post.setText("Pubblica Post")
+            self._composer_frame.setVisible(True)
+            self.post_title_input.setFocus()
+            return
         vis = not self._composer_frame.isVisible()
+        self._btn_submit_post.setText("Pubblica Post")
         self._composer_frame.setVisible(vis)
         if vis:
             self.post_title_input.setFocus()
+
+    def _start_edit_post(self, post: Dict[str, Any]):
+        pid = str(post.get("id") or "")
+        if not pid or not self._can_edit_post(post):
+            return
+        self._editing_post_id = pid
+        self.post_title_input.setText(str(post.get("title") or ""))
+        self.post_body_input.setPlainText(str(post.get("body") or ""))
+        tag_val = str(post.get("tag") or "Discussione")
+        t_idx = self.post_tag_combo.findText(tag_val)
+        self.post_tag_combo.setCurrentIndex(t_idx if t_idx >= 0 else 0)
+        self._btn_submit_post.setText("Salva Modifiche")
+        self._composer_frame.setVisible(True)
+        self.post_title_input.setFocus()
+
+    def _cancel_composer(self):
+        self._editing_post_id = ""
+        self.post_title_input.clear()
+        self.post_body_input.clear()
+        self.post_tag_combo.setCurrentIndex(0)
+        self._btn_submit_post.setText("Pubblica Post")
+        self._composer_frame.setVisible(False)
 
     def _submit_post(self):
         title = self.post_title_input.text().strip()
@@ -625,10 +666,17 @@ class GroupPostsChannelWidget(_BaseChannelWidget):
         if not title and not body:
             QMessageBox.information(self, "Nuovo Post", "Inserisci almeno un titolo o un contenuto.")
             return
+        edit_pid = self._editing_post_id
+        self._editing_post_id = ""
         self.post_title_input.clear()
         self.post_body_input.clear()
+        self.post_tag_combo.setCurrentIndex(0)
+        self._btn_submit_post.setText("Pubblica Post")
         self._composer_frame.setVisible(False)
-        self.createPostRequested.emit(title, body, tag)
+        if edit_pid:
+            self.editPostRequested.emit(edit_pid, title, body, tag)
+        else:
+            self.createPostRequested.emit(title, body, tag)
 
     def _open_reply_bar(self, post: Dict[str, Any]):
         pid = str(post.get("id") or "")
@@ -762,7 +810,8 @@ class GroupPostsChannelWidget(_BaseChannelWidget):
             meta_row.addWidget(tag_lbl)
 
             ts_txt = "Invio in corso" if is_pending else _short_utc_label(post.get("created_at_utc") or "")
-            auth_txt = f"{post.get('author_name') or 'Membro'} · {ts_txt}".strip(" ·")
+            edited_mark = " · modificato" if (not is_pending and post.get("edited_at_utc")) else ""
+            auth_txt = f"{post.get('author_name') or 'Membro'} · {ts_txt}".strip(" ·") + edited_mark
             auth_lbl = QLabel(auth_txt)
             auth_lbl.setWordWrap(True)
             auth_lbl.setStyleSheet(f"color: {sub}; font-size: 11.5px; border: none; background: transparent;")
@@ -827,6 +876,14 @@ class GroupPostsChannelWidget(_BaseChannelWidget):
                     foot.addWidget(btn_tog)
 
                 foot.addStretch(1)
+
+                if self._can_edit_post(post):
+                    btn_edit = QPushButton("Modifica")
+                    btn_edit.setObjectName("NKToolbarPill")
+                    btn_edit.setFixedHeight(28)
+                    btn_edit.setIcon(get_icon("edit", theme_key=self._theme_key, role="text", size=13))
+                    btn_edit.clicked.connect(lambda _c=False, p_obj=post: self._start_edit_post(p_obj))
+                    foot.addWidget(btn_edit)
 
                 if self._is_admin:
                     btn_pin = QPushButton("Sblocca" if is_pinned else "Fissa")

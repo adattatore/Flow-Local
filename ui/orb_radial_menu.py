@@ -9,6 +9,7 @@ Unico vero Voice Orb al centro in alto (stesso disegno canonico di VoiceOrbOverl
 
 from __future__ import annotations
 
+import math
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -152,6 +153,7 @@ class InAppVoiceOrbWidget(QWidget):
         self._orb_cx: float = 150.0
         self._orb_cy: float = 26.0
         self._target_w: float = 300.0
+        self._side_mode: bool = False
 
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
@@ -218,15 +220,31 @@ class InAppVoiceOrbWidget(QWidget):
         if parent is None:
             return
         if self._anchor_widget is not None and self._anchor_widget.isVisible():
-            center = self._anchor_widget.mapTo(parent, self._anchor_widget.rect().center())
+            if parent.isAncestorOf(self._anchor_widget):
+                center = self._anchor_widget.mapTo(parent, self._anchor_widget.rect().center())
+            else:
+                center = parent.mapFromGlobal(
+                    self._anchor_widget.mapToGlobal(self._anchor_widget.rect().center())
+                )
         else:
             center = QPoint(max(150, parent.width() // 2), 26)
-        w = min(max(300, int(round(self._target_w))), max(300, parent.width()))
-        h = 112
-        x = max(0, min(parent.width() - w, int(round(center.x() - w / 2.0))))
-        self._orb_cx = float(center.x() - x)
-        self._orb_cy = max(22.0, float(center.y()))
-        self.setGeometry(x, 0, w, h)
+        is_side = (center.x() < 90)
+        self._side_mode = is_side
+        if is_side:
+            w = min(max(340, int(round(self._target_w + 56.0))), max(340, parent.width()))
+            h = 84
+            x = 0
+            y = max(0, int(round(center.y() - h / 2.0)))
+            self._orb_cx = max(22.0, float(center.x()))
+            self._orb_cy = float(center.y() - y)
+            self.setGeometry(x, y, w, h)
+        else:
+            w = min(max(300, int(round(self._target_w))), max(300, parent.width()))
+            h = 112
+            x = max(0, min(parent.width() - w, int(round(center.x() - w / 2.0))))
+            self._orb_cx = float(center.x() - x)
+            self._orb_cy = max(22.0, float(center.y()))
+            self.setGeometry(x, 0, w, h)
 
     def global_orb_center(self) -> QPoint:
         eff_cy = self._orb_cy + 6.0 * max(self.wave_envelope, self.spinner_opacity)
@@ -385,7 +403,7 @@ class InAppVoiceOrbWidget(QWidget):
         core_radius = idle_r + (self.CORE_RADIUS - idle_r) * active_mix + (avg_energy * 2.0 if is_listening else 0.0)
 
         cx = self._orb_cx
-        cy = self._orb_cy + 6.0 * active_mix
+        cy = self._orb_cy + (0.0 if self._side_mode else 6.0 * active_mix)
 
         paint_voice_orb_body(
             painter,
@@ -406,7 +424,7 @@ class InAppVoiceOrbWidget(QWidget):
             max_wave_height=16.5,
         )
 
-        # Pillola di stato / toast centrata subito sotto l'Orb solo quando attiva
+        # Pillola di stato / toast (a destra dell'Orb se side_mode, centrata sotto altrimenti)
         pill_text = self.toast_message if is_toast_active else (self.badge_text if self.badge_opacity > 0.02 else "")
         pill_alpha = self.toast_opacity if is_toast_active else self.badge_opacity
         if pill_text and pill_alpha > 0.02:
@@ -414,10 +432,15 @@ class InAppVoiceOrbWidget(QWidget):
             painter.setOpacity(pill_alpha)
             f_pill = QFont("Segoe UI", 8, QFont.Weight.DemiBold)
             fm = QFontMetrics(f_pill)
-            pill_w = min(float(self.width() - 16), float(fm.horizontalAdvance(pill_text) + 28))
             pill_h = 22.0
-            pill_x = cx - pill_w / 2.0
-            pill_y = cy + core_radius + 14.0
+            if self._side_mode:
+                pill_x = cx + core_radius + 14.0
+                pill_w = min(max(80.0, float(self.width()) - pill_x - 8.0), float(fm.horizontalAdvance(pill_text) + 28))
+                pill_y = cy - pill_h / 2.0
+            else:
+                pill_w = min(float(self.width() - 16), float(fm.horizontalAdvance(pill_text) + 28))
+                pill_x = cx - pill_w / 2.0
+                pill_y = cy + core_radius + 14.0
             pill_rect = QRectF(pill_x, pill_y, pill_w, pill_h)
             bg_c = QColor(14, 18, 26, 240) if self._is_dark else QColor(255, 255, 255, 244)
             bd_c = QColor("#10B981" if is_toast_active else self.current_color.name())
@@ -491,6 +514,7 @@ class OrbRadialMenuOverlay(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
         self._origin = QPointF(184.0, 26.0)
+        self._side_mode: bool = False
         self._is_open: bool = False
         self._open_progress: float = 0.0
         self._phase: float = 0.0
@@ -538,14 +562,28 @@ class OrbRadialMenuOverlay(QWidget):
         if parent is None:
             return
         if self._anchor_widget is not None and self._anchor_widget.isVisible():
-            c = self._anchor_widget.mapTo(parent, self._anchor_widget.rect().center())
+            if parent.isAncestorOf(self._anchor_widget):
+                c = self._anchor_widget.mapTo(parent, self._anchor_widget.rect().center())
+            else:
+                c = parent.mapFromGlobal(
+                    self._anchor_widget.mapToGlobal(self._anchor_widget.rect().center())
+                )
         else:
             c = QPoint(max(184, parent.width() // 2), 26)
-        w = min(self.OVERLAY_W, max(320, parent.width()))
-        h = min(self.OVERLAY_H, max(114, parent.height()))
-        x = max(0, min(parent.width() - w, int(round(c.x() - w / 2.0))))
-        self._origin = QPointF(float(c.x() - x), max(22.0, float(c.y())))
-        self.setGeometry(x, 0, w, h)
+        self._side_mode = (c.x() < 90)
+        if self._side_mode:
+            w = min(432, max(360, parent.width()))
+            h = 84
+            x = 0
+            y = max(0, int(round(c.y() - h / 2.0)))
+            self._origin = QPointF(float(c.x()), float(c.y() - y))
+            self.setGeometry(x, y, w, h)
+        else:
+            w = min(self.OVERLAY_W, max(320, parent.width()))
+            h = min(self.OVERLAY_H, max(114, parent.height()))
+            x = max(0, min(parent.width() - w, int(round(c.x() - w / 2.0))))
+            self._origin = QPointF(float(c.x() - x), max(22.0, float(c.y())))
+            self.setGeometry(x, 0, w, h)
 
     def is_menu_open(self) -> bool:
         return self._is_open
@@ -642,6 +680,11 @@ class OrbRadialMenuOverlay(QWidget):
     def _dock_rect(self) -> QRectF:
         p = self._open_progress
         ease = 1.0 - (1.0 - p) ** 3
+        if getattr(self, "_side_mode", False):
+            w = min(self.DOCK_W, max(270.0, float(self.width()) - self._origin.x() - 40.0))
+            x = self._origin.x() + 34.0 - 12.0 * (1.0 - ease)
+            y = max(6.0, self._origin.y() - self.DOCK_H / 2.0)
+            return QRectF(x, y, w, self.DOCK_H)
         w = min(self.DOCK_W, max(280.0, float(self.width()) - 28.0))
         x = (float(self.width()) - w) / 2.0
         y = self.DOCK_Y - 10.0 * (1.0 - ease)
@@ -668,6 +711,11 @@ class OrbRadialMenuOverlay(QWidget):
         dock = self._dock_rect().adjusted(-12.0, -10.0, 12.0, 12.0)
         if dock.contains(pos):
             return True
+        if getattr(self, "_side_mode", False):
+            return (
+                (self._origin.x() - 26.0) <= pos.x() <= (dock.left() + 10.0)
+                and abs(pos.y() - self._origin.y()) <= 32.0
+            )
         # Ponte invisibile tra l'Orb nella TopBar e il Dock sottostante
         return abs(pos.x() - self._origin.x()) <= 36.0 and -4.0 <= pos.y() <= self.DOCK_Y + 8.0
 
@@ -681,7 +729,10 @@ class OrbRadialMenuOverlay(QWidget):
         if hit != self._hovered_idx:
             self._hovered_idx = hit
             self.update()
-        on_orb = abs(pos.x() - self._origin.x()) <= 24.0 and 0.0 <= pos.y() <= 46.0
+        if getattr(self, "_side_mode", False):
+            on_orb = math.hypot(pos.x() - self._origin.x(), pos.y() - self._origin.y()) <= 26.0
+        else:
+            on_orb = abs(pos.x() - self._origin.x()) <= 24.0 and 0.0 <= pos.y() <= 46.0
         if hit >= 0 or on_orb:
             self.setCursor(Qt.CursorShape.PointingHandCursor)
         else:

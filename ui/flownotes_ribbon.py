@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
 
-from PyQt6.QtCore import QPoint, QSize, Qt, pyqtSignal
+from PyQt6.QtCore import QAbstractAnimation, QEasingCurve, QPoint, QPropertyAnimation, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QIcon, QIntValidator, QPainter, QPixmap
 from PyQt6.QtWidgets import (
     QButtonGroup,
@@ -67,7 +67,7 @@ def _make_bar_letter_icon(letter: str, bar_color: str, text_color: str, size: in
 
 
 class _RibbonTabButton(QPushButton):
-    """Pulsante tab superiore con supporto doppio clic per comprimere/espandere il Ribbon."""
+    """Pulsante tab superiore: inoltra i clic rapidi come pressione normale evitando doppi toggle."""
 
     doubleClicked = pyqtSignal()
 
@@ -78,8 +78,9 @@ class _RibbonTabButton(QPushButton):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def mouseDoubleClickEvent(self, event):
-        self.doubleClicked.emit()
-        super().mouseDoubleClickEvent(event)
+        # Tratta il secondo clic ravvicinato come normale mousePress:
+        # impedisce a doubleClick + release(clicked) di chiudere e riaprire subito il Ribbon.
+        self.mousePressEvent(event)
 
 
 class _RibbonGroupWidget(QWidget):
@@ -179,6 +180,7 @@ class FlowNotesRibbonWidget(QWidget):
     importSlideRequested = pyqtSignal()
 
     TAB_NAMES: Tuple[str, ...] = ("Edita", "Inserisci", "Gruppo", "Studio", "Whis")
+    _CARD_HEIGHT: int = 92
 
     def __init__(
         self,
@@ -221,9 +223,8 @@ class FlowNotesRibbonWidget(QWidget):
             btn = _RibbonTabButton(name, tab_bar)
             btn.setObjectName("RibbonTabBtn")
             btn.setFixedHeight(26)
-            btn.setChecked(idx == 0)
+            btn.setChecked(False)
             btn.clicked.connect(lambda _c=False, i=idx: self._on_tab_button_clicked(i))
-            btn.doubleClicked.connect(lambda i=idx: self._on_tab_double_clicked(i))
             self._tab_btn_group.addButton(btn, idx)
             self.tab_buttons.append(btn)
             tab_lay.addWidget(btn)
@@ -253,12 +254,15 @@ class FlowNotesRibbonWidget(QWidget):
         # ---- 2. FLOATING ROUNDED RIBBON CARD ----
         self.ribbon_card = QFrame(self)
         self.ribbon_card.setObjectName("FlowNotesRibbonCard")
-        self.ribbon_card.setFixedHeight(92)
+        self.ribbon_card.setMinimumHeight(0)
+        self.ribbon_card.setMaximumHeight(0)
         card_lay = QHBoxLayout(self.ribbon_card)
         card_lay.setContentsMargins(6, 2, 6, 2)
         card_lay.setSpacing(0)
+        card_lay.setAlignment(Qt.AlignmentFlag.AlignTop)
 
         self.stack = QStackedWidget(self.ribbon_card)
+        self.stack.setFixedHeight(self._CARD_HEIGHT - 4)
         card_lay.addWidget(self.stack, 1)
         root.addWidget(self.ribbon_card)
 
@@ -270,6 +274,11 @@ class FlowNotesRibbonWidget(QWidget):
 
         self.stack.setCurrentIndex(0)
         self.ribbon_card.setVisible(False)
+
+        self._collapse_anim = QPropertyAnimation(self.ribbon_card, b"maximumHeight", self)
+        self._collapse_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._collapse_anim.finished.connect(self._on_collapse_anim_finished)
+
         self.set_theme(self._theme_key, self._palette, self._is_dark)
 
     # -----------------------------------------------------------------
@@ -940,6 +949,15 @@ class FlowNotesRibbonWidget(QWidget):
     # -----------------------------------------------------------------
     # STATO PUBBLICO, TAB SWITCHING, COLLASSO E TEMA
     # -----------------------------------------------------------------
+    def _sync_tab_checked_state(self):
+        cur_idx = self.active_tab_index()
+        self._tab_btn_group.setExclusive(False)
+        for i, btn in enumerate(self.tab_buttons):
+            btn.blockSignals(True)
+            btn.setChecked((not self._collapsed) and (i == cur_idx))
+            btn.blockSignals(False)
+        self._tab_btn_group.setExclusive(True)
+
     def _on_tab_button_clicked(self, index: int):
         idx = max(0, min(len(self.TAB_NAMES) - 1, int(index)))
         if not self._collapsed and self.active_tab_index() == idx:
@@ -948,12 +966,8 @@ class FlowNotesRibbonWidget(QWidget):
         self.set_active_tab(idx)
 
     def _on_tab_double_clicked(self, index: int):
-        if self.active_tab_index() == index:
-            self.set_collapsed(not self._collapsed)
-        else:
-            self.set_active_tab(index)
-            if self._collapsed:
-                self.set_collapsed(False)
+        # Mantenuto per retrocompatibilità: non effettua un secondo toggle in conflitto con clicked.
+        pass
 
     def _on_prose_width_toggled(self, centered: bool):
         full_w = not bool(centered)
@@ -976,18 +990,53 @@ class FlowNotesRibbonWidget(QWidget):
     def set_active_tab(self, index: int):
         idx = max(0, min(len(self.TAB_NAMES) - 1, int(index)))
         self.stack.setCurrentIndex(idx)
-        for i, btn in enumerate(self.tab_buttons):
-            btn.setChecked(i == idx)
         if self._collapsed:
             self.set_collapsed(False)
+        else:
+            self._sync_tab_checked_state()
 
     def is_collapsed(self) -> bool:
         return self._collapsed
 
-    def set_collapsed(self, collapsed: bool):
+    def _on_collapse_anim_finished(self):
+        if self._collapsed:
+            self.ribbon_card.setVisible(False)
+
+    def hideEvent(self, event):
+        if self._collapse_anim is not None and self._collapse_anim.state() == QAbstractAnimation.State.Running:
+            self._collapse_anim.stop()
+            self.ribbon_card.setMaximumHeight(0 if self._collapsed else self._CARD_HEIGHT)
+            self.ribbon_card.setVisible(not self._collapsed)
+        super().hideEvent(event)
+
+    def set_collapsed(self, collapsed: bool, animate: bool = True):
         self._collapsed = bool(collapsed)
-        self.ribbon_card.setVisible(not self._collapsed)
         self._refresh_collapse_icon()
+        self._sync_tab_checked_state()
+
+        if self._collapse_anim is not None and self._collapse_anim.state() == QAbstractAnimation.State.Running:
+            self._collapse_anim.stop()
+
+        if not animate or not self.isVisible():
+            self.ribbon_card.setMaximumHeight(0 if self._collapsed else self._CARD_HEIGHT)
+            self.ribbon_card.setVisible(not self._collapsed)
+            return
+
+        if not self._collapsed:
+            if not self.ribbon_card.isVisible():
+                self.ribbon_card.setMaximumHeight(0)
+                self.ribbon_card.setVisible(True)
+            start_h = max(0, min(self._CARD_HEIGHT, self.ribbon_card.maximumHeight()))
+            self._collapse_anim.setDuration(160)
+            self._collapse_anim.setStartValue(start_h)
+            self._collapse_anim.setEndValue(self._CARD_HEIGHT)
+            self._collapse_anim.start()
+        else:
+            start_h = max(0, min(self._CARD_HEIGHT, self.ribbon_card.height() or self.ribbon_card.maximumHeight()))
+            self._collapse_anim.setDuration(135)
+            self._collapse_anim.setStartValue(start_h)
+            self._collapse_anim.setEndValue(0)
+            self._collapse_anim.start()
 
     def set_groups(self, groups: List[Dict[str, Any]]):
         self._groups = list(groups or [])

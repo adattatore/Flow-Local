@@ -544,6 +544,7 @@ class OrbSignalBridge(QObject):
     dismiss_whis_signal = pyqtSignal()
     startup_splash_signal = pyqtSignal()
     launch_target_signal = pyqtSignal(int, int)
+    set_show_idle_signal = pyqtSignal(bool)
 
 
 class VoiceOrbOverlay(QWidget):
@@ -607,6 +608,13 @@ class VoiceOrbOverlay(QWidget):
         self._drag_start = None
         self._drag_moved = False
         self._press_time = 0.0
+        self._show_idle = False
+        try:
+            from database import db as _orb_db
+            _raw_idle = (_orb_db.get_setting("voice_orb_show_idle", "0") or "0").strip().lower()
+            self._show_idle = _raw_idle in ("1", "true", "on", "yes")
+        except Exception:
+            self._show_idle = False
 
         # Signal bridge per chiamate esterne thread-safe
         self._in_app_orb_provider: Optional[Callable[[], Optional[Any]]] = None
@@ -624,6 +632,7 @@ class VoiceOrbOverlay(QWidget):
         self.bridge.dismiss_whis_signal.connect(self._dismiss_whis_slot)
         self.bridge.startup_splash_signal.connect(self._play_startup_splash_slot)
         self.bridge.launch_target_signal.connect(self._launch_to_target_slot)
+        self.bridge.set_show_idle_signal.connect(self._set_show_idle_slot)
 
         self._setup_window()
         self.whis_bubble = WhisOrbBubble(self)
@@ -840,6 +849,30 @@ class VoiceOrbOverlay(QWidget):
         self.show()
         self.update()
 
+    def _should_show_idle_pill(self) -> bool:
+        """Restituisce True se l'indicatore IDLE sullo schermo è attivo e l'Hub non è in primo piano."""
+        if not getattr(self, "_show_idle", False):
+            return False
+        if self._resolve_in_app_orb(prefer_sticky=False) is not None:
+            return False
+        return True
+
+    def set_show_idle(self, enabled: bool):
+        """Abilita o disabilita l'indicatore visivo del Voice Orb nello stato IDLE (thread-safe)."""
+        self.bridge.set_show_idle_signal.emit(bool(enabled))
+
+    def _set_show_idle_slot(self, enabled: bool):
+        self._show_idle = bool(enabled)
+        is_toast = bool(self.toast_message and time.time() < self.toast_end_time)
+        if self.state == "IDLE" and not is_toast and not self._startup_active and not self._launch_active:
+            if self._should_show_idle_pill():
+                self._update_anchor_for_active_screen()
+                self._apply_geometry_for_state("IDLE", immediate=True)
+                self.show()
+                self.update()
+            else:
+                self.hide()
+
     def set_state(self, new_state: str):
         self.bridge.change_state.emit(new_state)
 
@@ -877,11 +910,15 @@ class VoiceOrbOverlay(QWidget):
 
         if new_state == "IDLE":
             is_toast = bool(self.toast_message and time.time() < self.toast_end_time)
-            if not is_toast:
-                self.hide()
-            else:
+            if is_toast:
                 self._apply_geometry_for_state("IDLE")
                 self.show()
+            elif self._should_show_idle_pill():
+                self._update_anchor_for_active_screen()
+                self._apply_geometry_for_state("IDLE", immediate=True)
+                self.show()
+            else:
+                self.hide()
         else:
             if was_idle:
                 self._update_anchor_for_active_screen()
@@ -992,7 +1029,12 @@ class VoiceOrbOverlay(QWidget):
                 self._launch_active = False
                 self._launch_t = 0.0
                 if self.state == "IDLE":
-                    self.hide()
+                    if self._should_show_idle_pill():
+                        self._update_anchor_for_active_screen()
+                        self._apply_geometry_for_state("IDLE", immediate=True)
+                        self.show()
+                    else:
+                        self.hide()
                 return
             self.update()
             return
@@ -1007,7 +1049,12 @@ class VoiceOrbOverlay(QWidget):
                 self._startup_y_offset = 0.0
                 self.wave_envelope = 0.0
                 if self.state == "IDLE":
-                    self.hide()
+                    if self._should_show_idle_pill():
+                        self._update_anchor_for_active_screen()
+                        self._apply_geometry_for_state("IDLE", immediate=True)
+                        self.show()
+                    else:
+                        self.hide()
                 return
             # Curva verticale: parte a +76px (sotto), salta fino a -24px, sprofonda a +76px
             jump_curve = math.sin(math.pi * t)
@@ -1073,9 +1120,15 @@ class VoiceOrbOverlay(QWidget):
                 h,
             )
 
-        # Modalità Fantasma: in stato IDLE senza toast attivi, l'overlay resta completamente nascosto
-        if self.state == "IDLE" and not is_toast_active and self.isVisible():
-            self.hide()
+        # Stato IDLE: visibile solo se l'utente ha attivato l'indicatore IDLE (e non siamo nell'Hub) o se c'è un toast
+        if self.state == "IDLE" and not is_toast_active:
+            if self._should_show_idle_pill():
+                if not self.isVisible() or self.width() != self.IDLE_W or self.height() != self.IDLE_H:
+                    self._update_anchor_for_active_screen()
+                    self._apply_geometry_for_state("IDLE", immediate=True)
+                    self.show()
+            elif self.isVisible():
+                self.hide()
 
         # Colore in base allo stato attivo
         if is_toast_active:
@@ -1218,19 +1271,39 @@ class VoiceOrbOverlay(QWidget):
             btn_rect = QRectF(1.0, 1.0, btn_w, btn_h)
             radius = btn_h / 2.0
 
-            # Sfondo Obsidian Glass scuro
-            painter.setBrush(QColor(18, 19, 26, 240))
-            breath_alpha = int(70 + 45 * math.sin(self.idle_breath))
+            # Sfondo Obsidian Glass scuro con micro-orb di pronto e icona microfono
+            painter.setBrush(QColor(14, 17, 26, 240))
+            breath_alpha = int(85 + 55 * math.sin(self.idle_breath))
             painter.setPen(QPen(QColor(56, 189, 248, breath_alpha), 1.2))
             painter.drawRoundedRect(btn_rect, radius, radius)
 
-            # Icona microfono vettoriale centrata (Lucide SVG in cache)
-            icon_color = "#38BDF8" if breath_alpha > 90 else "#94A3B8"
+            # Mini-orb con 3 fuochi a sinistra (coerenza con la star dell'app)
+            orb_cx = btn_rect.left() + 13.0
+            orb_cy = cy
+            painter.save()
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Screen)
+            painter.setPen(Qt.PenStyle.NoPen)
+            for fc, ang, dr in (
+                (QColor(56, 189, 248, 210), self.idle_breath * 0.7, 4.8),
+                (QColor(168, 85, 247, 185), self.idle_breath * 0.9 + 2.1, 4.2),
+                (QColor(16, 185, 129, 175), -self.idle_breath * 0.6 + 4.2, 3.8),
+            ):
+                fx = orb_cx + 1.2 * math.cos(ang)
+                fy = orb_cy + 1.2 * math.sin(ang)
+                mg = QRadialGradient(fx, fy, dr)
+                mg.setColorAt(0.0, fc)
+                mg.setColorAt(1.0, QColor(fc.red(), fc.green(), fc.blue(), 0))
+                painter.setBrush(mg)
+                painter.drawEllipse(QPointF(fx, fy), dr, dr)
+            painter.restore()
+
+            # Icona microfono vettoriale a destra (Lucide SVG in cache)
+            icon_color = "#38BDF8" if breath_alpha > 105 else "#CBD5E1"
             svg_renderer = self._get_svg_renderer(icon_color)
-            icon_size = 13.0
+            icon_size = 12.5
             svg_renderer.render(
                 painter,
-                QRectF(cx - icon_size / 2.0, cy - icon_size / 2.0, icon_size, icon_size)
+                QRectF(btn_rect.right() - 18.0, cy - icon_size / 2.0, icon_size, icon_size)
             )
             return
 

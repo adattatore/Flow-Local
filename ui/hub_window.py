@@ -393,9 +393,11 @@ class FlowLocalHub(QMainWindow):
         self._nk_group_load_workers: List[_GroupBoardLoadWorker] = []
         self._nk_group_mutation_workers: List[_GroupMutationWorker] = []
         self._nk_loading_group_ids: set = set()
+        self._nk_pending_default_ch_pane: Dict[int, EditorPane] = {}
         self._nk_channel_data_cache: Dict[Tuple[int, str], Dict[str, Any]] = {}
         self._nk_channel_load_req_id: int = 0
         self._nk_channel_load_workers: List[_GroupChannelLoadWorker] = []
+        self._nk_active_workspace_group_id: Optional[int] = None
 
         self.setWindowTitle("FlowLocal Hub")
         self.resize(1120, 680)
@@ -643,7 +645,7 @@ class FlowLocalHub(QMainWindow):
             pass
 
     # -----------------------------------------------------------------
-    # Struttura principale (TOP BAR 4 MONDI: FlowType | FlowNotes | FlowTime | Whis)
+    # Struttura principale (Rail Globale sinistro + 4 MONDI: FlowType | FlowNotes | FlowTime | Whis)
     # -----------------------------------------------------------------
     def _build_ui(self):
         root = QWidget()
@@ -651,12 +653,39 @@ class FlowLocalHub(QMainWindow):
         root.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setCentralWidget(root)
 
-        main_layout = QVBoxLayout(root)
-        main_layout.setContentsMargins(0, 0, 0, 0)
-        main_layout.setSpacing(0)
+        root_hbox = QHBoxLayout(root)
+        root_hbox.setContentsMargins(0, 0, 0, 0)
+        root_hbox.setSpacing(0)
 
         self.nav_buttons_by_page: Dict[int, QPushButton] = {}
-        main_layout.addWidget(self._build_top_bar())
+
+        # Rail Globale persistente a sinistra: Orb in cima, Quaderno & Gruppi al centro, Utility in basso
+        self.nk_group_rail = GroupDiscordRail(
+            theme_key=self._current_theme,
+            is_dark=self._active_is_dark(),
+            parent=root,
+        )
+        self.nk_group_rail.set_theme(self._current_theme, self._active_palette(), is_dark=self._active_is_dark())
+        self.nk_group_rail.workspaceSelected.connect(self._on_nk_workspace_selected)
+        self.nk_group_rail.graphRequested.connect(lambda: self._on_nav_clicked(3))
+        self.nk_group_rail.flashcardsRequested.connect(lambda: self._on_nav_clicked(2))
+        self.nk_group_rail.joinOrCreateRequested.connect(self._on_nk_join_or_create_group)
+        self.nk_group_rail.changeGroupColorRequested.connect(self._on_nk_change_group_color)
+        self.nk_group_rail.openGroupBoardRequested.connect(
+            lambda gid: self._open_group_board_in_pane(self._active_nk_pane(), gid, in_new_tab=True)
+        )
+        self.nk_group_rail.copyDriveLinkRequested.connect(self._on_nk_copy_group_drive_link)
+        self.nk_group_rail.removeGroupRequested.connect(self._on_nk_remove_group)
+        self.nk_group_rail.nodeDroppedOnWorkspace.connect(self._on_nk_node_dropped_on_rail)
+        self.top_orb_anchor = self.nk_group_rail.orb_anchor
+        self._populate_global_rail_utilities()
+        root_hbox.addWidget(self.nk_group_rail, 0)
+
+        right_shell = QWidget(root)
+        right_shell.setStyleSheet("background: transparent;")
+        main_layout = QVBoxLayout(right_shell)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setSpacing(0)
         main_layout.addWidget(self._build_flowtype_subbar())
 
         # Ordine spaziale direzionale: FlowNotes (home) -> FlowTime (Calendario) -> FlowType (Trascrizione) -> Whis
@@ -685,6 +714,7 @@ class FlowLocalHub(QMainWindow):
         self.pages.addWidget(QWidget())                               # Index 8: Slot legacy (reindirizzato a FlowTime Scadenze)
         self.pages.currentChanged.connect(self._sync_top_nav_state)
         main_layout.addWidget(self.pages, 1)
+        root_hbox.addWidget(right_shell, 1)
 
         # Ventaglio radiale compatto + UNICO vero Voice Orb in primo piano all'apice
         self.orb_radial_menu = OrbRadialMenuOverlay(
@@ -731,62 +761,38 @@ class FlowLocalHub(QMainWindow):
         self._active_world_key = "notes"
         self._on_nav_clicked(1)
 
-    def _build_top_bar(self) -> QFrame:
-        top_bar = QFrame()
-        top_bar.setObjectName("TopNavBar")
-        top_bar.setFixedHeight(52)
+    def _rail_utility_qss(self, active: bool = False, accent_col: str = "") -> str:
+        pal = self._active_palette()
+        hover_bg = pal.get("nav_hover") or "rgba(148, 163, 184, 0.16)"
+        checked_bg = pal.get("pill_hover_bg") or "rgba(56, 189, 248, 0.16)"
+        bd = accent_col or pal.get("accent") or "#38BDF8"
+        if active:
+            return (
+                f"QPushButton {{ background-color: {checked_bg}; border: 1px solid {bd}; "
+                f"border-radius: 7px; padding: 0px; min-height: 25px; max-height: 25px; color: {bd}; font-weight: 700; }}"
+                f"QPushButton:hover {{ background-color: {hover_bg}; }}"
+            )
+        return (
+            f"QPushButton {{ background-color: transparent; border: 1px solid transparent; "
+            f"border-radius: 7px; padding: 0px; min-height: 25px; max-height: 25px; }}"
+            f"QPushButton:hover {{ background-color: {hover_bg}; }}"
+            f"QPushButton:checked {{ background-color: {checked_bg}; border: 1px solid {bd}; }}"
+        )
 
-        layout = QHBoxLayout(top_bar)
-        layout.setContentsMargins(16, 4, 16, 4)
-        layout.setSpacing(10)
+    def _populate_global_rail_utilities(self):
+        """Popola i controlli utility globali in fondo al Rail sinistro (recuperando spazio verticale)."""
+        rail = self.nk_group_rail
 
-        # A sinistra (Ignored + stretch 1 per centrare matematicamente l'Orb): FlowLocal + badge stato
-        left_host = QWidget()
-        left_host.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        left_host.setStyleSheet("background: transparent;")
-        left_box = QHBoxLayout(left_host)
-        left_box.setContentsMargins(0, 0, 0, 0)
-        left_box.setSpacing(8)
-
-        title = QLabel("FlowLocal")
-        title.setObjectName("AppTitle")
-        title.setStyleSheet("font-size: 15px; font-weight: 700;")
-        left_box.addWidget(title)
-
-        self.system_status_pill = QPushButton("● Pronto")
-        self.system_status_pill.setObjectName("FilterPill")
-        self.system_status_pill.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.system_status_pill.setToolTip("Stato motori AI e sincronizzazione — Clicca per aprire la diagnostica")
-        self.system_status_pill.clicked.connect(self._open_diagnostics_dialog)
-        left_box.addWidget(self.system_status_pill)
-        self._refresh_system_status_pill()
-        left_box.addStretch(1)
-
-        layout.addWidget(left_host, 1)
-
-        # Centro: segnaposto su cui vive l'unico vero Voice Orb in primo piano
-        self.top_orb_anchor = TopOrbAnchorWidget(size=44, parent=top_bar)
-        layout.addWidget(self.top_orb_anchor, 0, Qt.AlignmentFlag.AlignCenter)
-
-        # A destra (Ignored + stretch 1): Pomodoro pill + Spotify + Whis + Lettura + Profilo + Novità + Impostazioni
-        right_host = QWidget()
-        right_host.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        right_host.setStyleSheet("background: transparent;")
-        right_row = QHBoxLayout(right_host)
-        right_row.setContentsMargins(0, 0, 0, 0)
-        right_row.setSpacing(6)
-        right_row.addStretch(1)
-
-        # Icona / Mini-pillola Pomodoro ambient nella Top Bar (sempre visibile, click apre popover)
+        # 1. Pomodoro ambient (click apre popover verso destra)
         self.pomo_top_pill = ThemedPushButton("")
-        self.pomo_top_pill.setObjectName("FilterPill")
+        self.pomo_top_pill.setObjectName("RailUtilityBtn")
         self.pomo_top_pill.setIcon(get_icon("clock", theme_key=self._current_theme, role="subtitle", size=14))
         self.pomo_top_pill.setIconSize(QSize(14, 14))
         self.pomo_top_pill.setCursor(Qt.CursorShape.PointingHandCursor)
         self.pomo_top_pill.setToolTip("Timer Pomodoro — Avvia una sessione Focus senza lasciare la pagina")
-        self.pomo_top_pill.setStyleSheet("padding: 0 8px; font-size: 11px; min-height: 26px; font-weight: 600;")
+        self.pomo_top_pill.setStyleSheet(self._rail_utility_qss())
         self.pomo_top_pill.clicked.connect(self._toggle_pomo_popover)
-        right_row.addWidget(self.pomo_top_pill)
+        rail.add_utility_button(0, 0, self.pomo_top_pill)
 
         self.pomo_popover = PomodoroPopover(parent=self)
         self.pomo_popover.set_theme(self._active_palette(), self._active_is_dark(), self._reading_mode)
@@ -802,54 +808,106 @@ class FlowLocalHub(QMainWindow):
         self.pomo_custom_focus_spin = self.pomo_popover.custom_focus_spin
         self.pomo_custom_break_spin = self.pomo_popover.custom_break_spin
 
-        self.spotify_bar = SpotifyMiniBar(self)
-        self.spotify_bar.set_theme_mode(self._active_is_dark())
-        right_row.addWidget(self.spotify_bar)
+        # 2. Mini-player Spotify (popover leggero accanto al Rail)
+        self.spotify_rail_btn = ThemedPushButton("")
+        self.spotify_rail_btn.setObjectName("RailUtilityBtn")
+        self.spotify_rail_btn.setIcon(get_icon("music", theme_key=self._current_theme, role="subtitle", size=14))
+        self.spotify_rail_btn.setIconSize(QSize(14, 14))
+        self.spotify_rail_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.spotify_rail_btn.setToolTip("Controlli Spotify")
+        self.spotify_rail_btn.setStyleSheet(self._rail_utility_qss())
+        self.spotify_rail_btn.clicked.connect(self._toggle_spotify_popover)
+        rail.add_utility_button(0, 1, self.spotify_rail_btn)
 
-        self.reading_mode_btn = ThemedPushButton(" Lettura")
-        self.reading_mode_btn.setObjectName("FilterPill")
+        self.spotify_popover = QFrame(self)
+        self.spotify_popover.setWindowFlags(Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        self.spotify_popover.setObjectName("SpotifyPopover")
+        sp_lay = QHBoxLayout(self.spotify_popover)
+        sp_lay.setContentsMargins(10, 8, 10, 8)
+        sp_lay.setSpacing(6)
+        self.spotify_bar = SpotifyMiniBar(self.spotify_popover)
+        self.spotify_bar.set_theme_mode(self._active_is_dark())
+        sp_lay.addWidget(self.spotify_bar)
+        self.spotify_popover.hide()
+
+        # 3. Modalità Lettura (checkable)
+        self.reading_mode_btn = ThemedPushButton("")
+        self.reading_mode_btn.setObjectName("RailUtilityBtn")
         self.reading_mode_btn.setCheckable(True)
         self.reading_mode_btn.setChecked(self._reading_mode)
-        self.reading_mode_btn.setIcon(get_icon("book", theme_key=self._current_theme, role="subtitle", size=13))
-        self.reading_mode_btn.setIconSize(QSize(13, 13))
-        self.reading_mode_btn.setFixedWidth(88)
+        self.reading_mode_btn.setIcon(get_icon("book", theme_key=self._current_theme, role="subtitle", size=14))
+        self.reading_mode_btn.setIconSize(QSize(14, 14))
         self.reading_mode_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.reading_mode_btn.setToolTip("Modalità Lettura: toni caldi per la vista")
-        self.reading_mode_btn.setStyleSheet("padding: 0 8px; font-size: 11px; min-height: 26px;")
+        self.reading_mode_btn.setStyleSheet(self._rail_utility_qss(active=self._reading_mode))
         self.reading_mode_btn.toggled.connect(self._toggle_reading_mode)
-        right_row.addWidget(self.reading_mode_btn)
+        rail.add_utility_button(1, 0, self.reading_mode_btn)
 
-        self.account_badge_btn = QPushButton(" Accedi")
-        self.account_badge_btn.setObjectName("FilterPill")
-        self.account_badge_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.account_badge_btn.setIconSize(QSize(20, 20))
-        self.account_badge_btn.setToolTip("Account Google & Stato Sincronizzazione")
-        self.account_badge_btn.clicked.connect(self._on_account_badge_clicked)
-        right_row.addWidget(self.account_badge_btn)
-        self._refresh_account_badge()
-
+        # 4. Novità & Suggerimenti
         self.whats_new_btn = ThemedPushButton("")
-        self.whats_new_btn.setObjectName("SettingsGearBtn")
-        self.whats_new_btn.setIcon(get_icon("lightbulb", theme_key=self._current_theme, role="subtitle", size=15))
-        self.whats_new_btn.setIconSize(QSize(15, 15))
+        self.whats_new_btn.setObjectName("RailUtilityBtn")
+        self.whats_new_btn.setIcon(get_icon("lightbulb", theme_key=self._current_theme, role="subtitle", size=14))
+        self.whats_new_btn.setIconSize(QSize(14, 14))
         self.whats_new_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.whats_new_btn.setToolTip("Novità, bug fix e suggerimenti nascosti")
+        self.whats_new_btn.setStyleSheet(self._rail_utility_qss())
         self.whats_new_btn.clicked.connect(self._open_whats_new_dialog)
-        right_row.addWidget(self.whats_new_btn)
+        rail.add_utility_button(1, 1, self.whats_new_btn)
         self._refresh_whats_new_badge()
 
+        # 5. Stato AI / GPU (compatto 25x25, click apre diagnostica)
+        self.system_status_pill = QPushButton("●")
+        self.system_status_pill.setObjectName("RailUtilityBtn")
+        self.system_status_pill.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.system_status_pill.setToolTip("Stato motori AI e sincronizzazione — Clicca per aprire la diagnostica")
+        self.system_status_pill.clicked.connect(self._open_diagnostics_dialog)
+        rail.add_utility_button(2, 0, self.system_status_pill)
+        self._refresh_system_status_pill()
+
+        # 6. Impostazioni
         self.settings_btn = ThemedPushButton("")
-        self.settings_btn.setObjectName("SettingsGearBtn")
-        self.settings_btn.setIcon(get_icon("settings", theme_key=self._current_theme, role="subtitle", size=15))
-        self.settings_btn.setIconSize(QSize(15, 15))
+        self.settings_btn.setObjectName("RailUtilityBtn")
+        self.settings_btn.setIcon(get_icon("settings", theme_key=self._current_theme, role="subtitle", size=14))
+        self.settings_btn.setIconSize(QSize(14, 14))
         self.settings_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.settings_btn.setToolTip("Impostazioni FlowLocal")
+        self.settings_btn.setStyleSheet(self._rail_utility_qss())
         self.settings_btn.clicked.connect(self._on_open_settings_clicked)
-        right_row.addWidget(self.settings_btn)
+        rail.add_utility_button(2, 1, self.settings_btn)
 
-        layout.addWidget(right_host, 1)
+        # 7. Avatar Account Google sul fondo del Rail
+        self.account_badge_btn = QPushButton("")
+        self.account_badge_btn.setObjectName("RailAccountBtn")
+        self.account_badge_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.account_badge_btn.setIconSize(QSize(26, 26))
+        self.account_badge_btn.setToolTip("Account Google & Stato Sincronizzazione")
+        self.account_badge_btn.clicked.connect(self._on_account_badge_clicked)
+        rail.set_account_button(self.account_badge_btn)
+        self._refresh_account_badge()
 
-        return top_bar
+    def _toggle_spotify_popover(self):
+        if not hasattr(self, "spotify_popover") or not hasattr(self, "spotify_rail_btn"):
+            return
+        if self.spotify_popover.isVisible():
+            self.spotify_popover.hide()
+            return
+        pal = self._active_palette()
+        bg = pal.get("dialog_bg") or pal.get("card_bg") or "#111827"
+        bd = pal.get("card_border") or pal.get("border") or "#334155"
+        self.spotify_popover.setStyleSheet(
+            f"QFrame#SpotifyPopover {{ background-color: {bg}; border: 1px solid {bd}; border-radius: 10px; }}"
+        )
+        self.spotify_popover.adjustSize()
+        pos = self.spotify_rail_btn.mapToGlobal(QPoint(self.spotify_rail_btn.width() + 12, 0))
+        screen = QApplication.screenAt(pos) or QApplication.primaryScreen()
+        if screen is not None:
+            geo = screen.availableGeometry()
+            x = max(geo.left() + 8, min(pos.x(), geo.right() - self.spotify_popover.width() - 8))
+            y = max(geo.top() + 8, min(pos.y(), geo.bottom() - self.spotify_popover.height() - 8))
+            pos = QPoint(x, y)
+        self.spotify_popover.move(pos)
+        self.spotify_popover.show()
+        self.spotify_popover.raise_()
 
     def _make_circular_account_icon(self, avatar_px: Optional[QPixmap], initials: str, synced: bool) -> QIcon:
         from PyQt6.QtGui import QPainterPath
@@ -910,10 +968,12 @@ class FlowLocalHub(QMainWindow):
             self._account_avatar_pixmap = None
             self._account_avatar_url_loaded = ""
 
-        self.account_badge_btn.setText(f" {short_name}")
+        self.account_badge_btn.setText("")
         self.account_badge_btn.setIcon(self._make_circular_account_icon(self._account_avatar_pixmap, initials, connected))
+        self.account_badge_btn.setIconSize(QSize(26, 26))
         self.account_badge_btn.setStyleSheet(
-            "padding: 0 10px 0 6px; font-size: 11px; min-height: 26px; font-weight: 600;"
+            "QPushButton { background-color: transparent; border: none; border-radius: 16px; padding: 0px; }"
+            "QPushButton:hover { background-color: rgba(148, 163, 184, 0.16); }"
         )
         tip = f"{acc.get('display_name') or 'Account Google'}\n{acc.get('email') or ''}".strip() if connected else "Clicca per accedere con Google e sincronizzare"
         self.account_badge_btn.setToolTip(tip)
@@ -954,7 +1014,7 @@ class FlowLocalHub(QMainWindow):
             login_act = menu.addAction(get_icon("cloud", theme_key=self._current_theme, size=14), "Accedi con Google")
             login_act.triggered.connect(lambda: self._run_cloud_sync(interactive=True))
 
-        menu.exec(self.account_badge_btn.mapToGlobal(QPoint(0, self.account_badge_btn.height())))
+        menu.exec(self.account_badge_btn.mapToGlobal(QPoint(self.account_badge_btn.width() + 8, -32)))
 
     def _startup_cloud_sync(self):
         if flow_groups.has_token():
@@ -1281,10 +1341,11 @@ class FlowLocalHub(QMainWindow):
         """Aggiorna le icone vettoriali della UI in base al tema QSS attivo."""
         tkey = getattr(self, "_current_theme", "obsidian")
         pairs = [
-            ("pomo_top_pill", "clock", "accent", 13),
-            ("reading_mode_btn", "book", "subtitle", 13),
-            ("whats_new_btn", "lightbulb", "subtitle", 15),
-            ("settings_btn", "settings", "subtitle", 15),
+            ("pomo_top_pill", "clock", "accent", 14),
+            ("spotify_rail_btn", "music", "subtitle", 14),
+            ("reading_mode_btn", "book", "accent" if self._reading_mode else "subtitle", 14),
+            ("whats_new_btn", "lightbulb", "subtitle", 14),
+            ("settings_btn", "settings", "subtitle", 14),
             ("nk_new_note_btn", "plus", "accent", 15),
             ("nk_filter_menu_btn", "sliders", "subtitle", 14),
             ("import_slide_btn", "download", "text", 14),
@@ -1307,6 +1368,14 @@ class FlowLocalHub(QMainWindow):
             if w is not None:
                 w.setIcon(get_icon(icon_name, theme_key=tkey, role=role, size=size))
                 w.setIconSize(QSize(size, size))
+        for rail_attr, is_act in (
+            ("spotify_rail_btn", False),
+            ("reading_mode_btn", bool(self._reading_mode)),
+            ("settings_btn", False),
+        ):
+            rw = getattr(self, rail_attr, None)
+            if rw is not None:
+                rw.setStyleSheet(self._rail_utility_qss(active=is_act))
         self._refresh_system_status_pill()
         self._refresh_whats_new_badge()
         self._update_pomo_ui()
@@ -2297,30 +2366,12 @@ class FlowLocalHub(QMainWindow):
         self.sbobina_progress_box.hide()
         main_vbox.addWidget(self.sbobina_progress_box)
 
-        # ---------------- LAYOUT FLOWNOTES CON RAIL GRUPPI A SINISTRA + SIDEBAR + EDITOR ----------------
+        # ---------------- LAYOUT FLOWNOTES CON SIDEBAR + EDITOR (Rail è globale a sinistra) ----------------
         nk_container = QFrame()
         nk_container.setObjectName("NotekeeperContainer")
         nk_container_layout = QHBoxLayout(nk_container)
         nk_container_layout.setContentsMargins(0, 0, 0, 0)
         nk_container_layout.setSpacing(0)
-
-        self.nk_group_rail = GroupDiscordRail(
-            theme_key=self._current_theme,
-            is_dark=self._active_is_dark(),
-            parent=nk_container,
-        )
-        self.nk_group_rail.set_theme(self._current_theme, self._active_palette(), is_dark=self._active_is_dark())
-        self.nk_group_rail.workspaceSelected.connect(self._on_nk_workspace_selected)
-        self.nk_group_rail.graphRequested.connect(lambda: self._on_nav_clicked(3))
-        self.nk_group_rail.flashcardsRequested.connect(lambda: self._on_nav_clicked(2))
-        self.nk_group_rail.joinOrCreateRequested.connect(self._on_nk_join_or_create_group)
-        self.nk_group_rail.changeGroupColorRequested.connect(self._on_nk_change_group_color)
-        self.nk_group_rail.openGroupBoardRequested.connect(
-            lambda gid: self._open_group_board_in_pane(self._active_nk_pane(), gid, in_new_tab=True)
-        )
-        self.nk_group_rail.removeGroupRequested.connect(self._on_nk_remove_group)
-        self.nk_group_rail.nodeDroppedOnWorkspace.connect(self._on_nk_node_dropped_on_rail)
-        nk_container_layout.addWidget(self.nk_group_rail, 0)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setHandleWidth(2)
@@ -2351,6 +2402,7 @@ class FlowLocalHub(QMainWindow):
         self.nk_workspace_switcher.openGroupBoardRequested.connect(
             lambda gid: self._open_group_board_in_pane(self._active_nk_pane(), gid, in_new_tab=True)
         )
+        self.nk_workspace_switcher.copyDriveLinkRequested.connect(self._on_nk_copy_group_drive_link)
         self.nk_workspace_switcher.openGraphRequested.connect(lambda: self._on_nav_clicked(3))
         col1_top_row.addWidget(self.nk_workspace_switcher, 1)
 
@@ -2699,6 +2751,7 @@ class FlowLocalHub(QMainWindow):
             )
             pane.channelRefreshRequested.connect(self._on_nk_channel_refresh)
             pane.channelCreatePostRequested.connect(self._on_nk_channel_create_post)
+            pane.channelEditPostRequested.connect(self._on_nk_channel_edit_post)
             pane.channelAddCommentRequested.connect(self._on_nk_channel_add_comment)
             pane.channelTogglePinPostRequested.connect(self._on_nk_channel_toggle_pin_post)
             pane.channelDeletePostRequested.connect(self._on_nk_channel_delete_post)
@@ -3182,18 +3235,63 @@ class FlowLocalHub(QMainWindow):
                             break
 
     def _on_nk_workspace_selected(self, group_id: Optional[int]):
+        if hasattr(self, "pages") and self.pages.currentIndex() != 1:
+            self._on_nav_clicked(1)
         self._nk_active_workspace_group_id = int(group_id) if group_id is not None else None
         if self._nk_active_workspace_group_id is None:
             self._refresh_notekeeper()
             return
         gid = self._nk_active_workspace_group_id
-        self._refresh_notekeeper(auto_fetch=True)
+        pane = self._active_nk_pane()
         cached = self._nk_group_board_cache.get(gid)
-        default_ch = self._pick_default_group_channel(cached) if cached else None
-        if default_ch is not None:
-            self._open_group_channel_in_pane(self._active_nk_pane(), gid, default_ch, in_new_tab=False)
-        else:
-            self._open_group_board_in_pane(self._active_nk_pane(), gid)
+        if cached is not None:
+            self._refresh_notekeeper(auto_fetch=True)
+            default_ch = self._pick_default_group_channel(cached)
+            if default_ch is not None:
+                self._open_group_channel_in_pane(pane, gid, default_ch, in_new_tab=False)
+            else:
+                self._open_group_board_in_pane(pane, gid)
+            return
+
+        # Cache fredda: mostra subito lo skeleton del canale principale (#bacheca) invece della pagina impostazioni
+        self._refresh_notekeeper(auto_fetch=False)
+        fresh_g = self._get_flow_group_by_id(gid)
+        if fresh_g is not None:
+            loading_ctx = TabContext(
+                workspace_type="channel",
+                group_id=gid,
+                group_rec=fresh_g,
+                title="bacheca",
+                channel_id="__loading_default__",
+                channel_kind=CHANNEL_KIND_POSTS,
+                channel_meta={"id": "__loading_default__", "name": "bacheca", "kind": CHANNEL_KIND_POSTS},
+                channel_data={"loading": True},
+                category_name="GENERALE",
+            )
+            pane.open_tab(loading_ctx, in_new_tab=False)
+            self._request_group_board_async(
+                fresh_g,
+                open_board_pane=None,
+                open_default_channel_pane=pane,
+                in_new_tab=False,
+                force=True,
+            )
+
+    def _on_nk_copy_group_drive_link(self, group_id: int):
+        g = self._get_flow_group_by_id(int(group_id))
+        if not g:
+            return
+        fid = str(g.get("drive_folder_id") or "").strip()
+        if not fid:
+            if hasattr(self, "show_toast"):
+                self.show_toast("Questo gruppo è locale e non ha un link Google Drive.", level="info")
+            return
+        share_url = f"https://drive.google.com/drive/folders/{fid}"
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(share_url)
+        if hasattr(self, "show_toast"):
+            self.show_toast("Link invito Drive copiato negli appunti!", title=g.get("group_name") or "FlowGroups", level="success")
 
     def _on_nk_join_or_create_group(self):
         dlg = JoinOrCreateGroupDialog(
@@ -3269,17 +3367,20 @@ class FlowLocalHub(QMainWindow):
         self,
         group_rec: Dict[str, Any],
         open_board_pane: Optional[EditorPane] = None,
+        open_default_channel_pane: Optional[EditorPane] = None,
         in_new_tab: bool = False,
         force: bool = False,
     ):
         gid = int(group_rec.get("id") or 0)
         if not gid:
             return
-        if not force and gid in self._nk_loading_group_ids and open_board_pane is None:
+        if not force and gid in self._nk_loading_group_ids and open_board_pane is None and open_default_channel_pane is None:
             return
         self._nk_group_load_req_id += 1
         req_id = self._nk_group_load_req_id
         self._nk_loading_group_ids.add(gid)
+        if open_default_channel_pane is not None:
+            self._nk_pending_default_ch_pane[req_id] = open_default_channel_pane
 
         worker = _GroupBoardLoadWorker(
             req_id,
@@ -3344,6 +3445,22 @@ class FlowLocalHub(QMainWindow):
             if tab and tab.workspace_type == "board" and tab.group_id and int(tab.group_id) == gid:
                 pane.board_widget.populate(board_data)
 
+        default_ch_pane = self._nk_pending_default_ch_pane.pop(req_id, None)
+        if default_ch_pane is not None and req_id == self._nk_group_load_req_id and fresh_g is not None:
+            # Sostituisci il segnaposto di caricamento con il canale principale reale (#bacheca)
+            for idx in range(len(default_ch_pane.tabs) - 1, -1, -1):
+                t = default_ch_pane.tabs[idx]
+                if t.workspace_type == "channel" and t.group_id == gid and t.channel_id == "__loading_default__":
+                    default_ch_pane.tabs.pop(idx)
+            if default_ch_pane.current_tab_index >= len(default_ch_pane.tabs):
+                default_ch_pane.current_tab_index = len(default_ch_pane.tabs) - 1
+            default_ch_pane.tab_bar_widget.sync_tabs(default_ch_pane.tabs, default_ch_pane.current_tab_index)
+            default_ch = self._pick_default_group_channel(board_data)
+            if default_ch is not None:
+                self._open_group_channel_in_pane(default_ch_pane, gid, default_ch, in_new_tab=False)
+            else:
+                self._open_group_board_in_pane(default_ch_pane, gid, in_new_tab=False)
+
         if open_board_pane is not None and req_id == self._nk_group_load_req_id and fresh_g is not None:
             cur_tab = open_board_pane.active_tab()
             already_showing = bool(
@@ -3366,6 +3483,7 @@ class FlowLocalHub(QMainWindow):
         err_msg: str,
         open_board_pane: Optional[EditorPane],
     ):
+        self._nk_pending_default_ch_pane.pop(req_id, None)
         gid = int(group_id)
         self._nk_loading_group_ids.discard(gid)
         if self._nk_active_workspace_group_id == gid and hasattr(self, "nk_group_shimmer_banner"):
@@ -3598,6 +3716,65 @@ class FlowLocalHub(QMainWindow):
             "create_post",
             gid,
             lambda mgr: mgr.create_channel_post(g, cid, title=title, body=body, tag=tag, author=author),
+            on_success=_on_ok,
+            on_error=_on_err,
+        )
+
+    def _on_nk_channel_edit_post(self, pane: EditorPane, post_id: str, title: str, body: str, tag: str):
+        tab, g = self._active_channel_context(pane)
+        if not tab or not g:
+            return
+        gid = int(tab.group_id)
+        cid = tab.channel_id
+        author = self._nk_author_name()
+        cache = self._ensure_channel_cache_dict(gid, cid, tab)
+        items = list(cache.get("items") or [])
+        prev_snapshot: Optional[Dict[str, Any]] = None
+        for idx, it in enumerate(items):
+            if str(it.get("id") or "") == str(post_id):
+                prev_snapshot = dict(it)
+                patched = dict(it)
+                patched["title"] = (title or "").strip() or "Post senza titolo"
+                patched["body"] = (body or "").strip()
+                patched["tag"] = (tag or patched.get("tag") or "Discussione").strip() or "Discussione"
+                patched["edited_at_utc"] = "now"
+                patched["_pending"] = True
+                items[idx] = patched
+                break
+        cache["items"] = items
+        cache["loading"] = False
+        self._refresh_open_channel_tabs(gid, cid, cache)
+
+        def _on_ok(res):
+            cur_list = list(cache.get("items") or [])
+            if isinstance(res, dict):
+                for idx, it in enumerate(cur_list):
+                    if str(it.get("id") or "") == str(post_id):
+                        merged = dict(res)
+                        if not merged.get("comments") and it.get("comments"):
+                            merged["comments"] = list(it.get("comments") or [])
+                        cur_list[idx] = merged
+                        break
+            cache["items"] = cur_list
+            self._refresh_open_channel_tabs(gid, cid, cache)
+            if hasattr(self, "show_toast"):
+                self.show_toast("Post aggiornato", level="success")
+
+        def _on_err(err):
+            if prev_snapshot is not None:
+                cur_list = list(cache.get("items") or [])
+                for idx, it in enumerate(cur_list):
+                    if str(it.get("id") or "") == str(post_id):
+                        cur_list[idx] = prev_snapshot
+                        break
+                cache["items"] = cur_list
+                self._refresh_open_channel_tabs(gid, cid, cache)
+            self._re_sync_group_after_error(gid, err, "Modifica Post")
+
+        self._run_group_mutation(
+            "edit_post",
+            gid,
+            lambda mgr: mgr.edit_channel_post(g, cid, post_id=post_id, title=title, body=body, tag=tag, author=author),
             on_success=_on_ok,
             on_error=_on_err,
         )
@@ -5080,8 +5257,7 @@ class FlowLocalHub(QMainWindow):
                     self.nk_ribbon.set_collapsed(bool(prev_coll))
                 self._nk_ribbon_collapsed_before_focus = None
         else:
-            if hasattr(self, "nk_group_rail"):
-                self.nk_group_rail.hide()
+            # Rail globale resta visibile per permettere di cambiare mondo, aprire impostazioni/orb
             self.nk_col1.hide()
             self.nk_col2.hide()
             if hasattr(self, "nk_ribbon"):
@@ -5346,20 +5522,6 @@ class FlowLocalHub(QMainWindow):
         gid = int(group_rec["id"])
         self.nk_tree.blockSignals(True)
         self.nk_tree.clear()
-
-        # 1. Voce compatta in cima: Bacheca & Impostazioni Gruppo
-        board_item = QTreeWidgetItem(["Bacheca & Impostazioni"])
-        board_item.setData(0, Qt.ItemDataRole.UserRole, ("group_board", gid))
-        board_item.setData(0, ROLE_NODE_DATA, ("group_board", gid))
-        board_item.setData(0, ROLE_IS_FOLDER, False)
-        board_item.setData(0, ROLE_LOCKED_FOLDER, True)
-        board_item.setIcon(0, get_icon("board", theme_key=self._current_theme, role="accent", size=15))
-        f_top = QFont("Segoe UI", 9)
-        f_top.setWeight(QFont.Weight.DemiBold)
-        board_item.setFont(0, f_top)
-        board_item.setForeground(0, QBrush(QColor(p["title"])))
-        board_item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
-        self.nk_tree.addTopLevelItem(board_item)
 
         data = board_data if board_data is not None else self._nk_group_board_cache.get(gid)
         if data is None:
@@ -8984,14 +9146,12 @@ class FlowLocalHub(QMainWindow):
         unread = has_unread_whats_new()
         if unread:
             self.whats_new_btn.setToolTip(f"Novità v{APP_VERSION} disponibili! Clicca per leggere novità, fix e tips")
-            self.whats_new_btn.setIcon(get_icon("lightbulb", theme_key=self._current_theme, color="#38BDF8", size=15))
-            self.whats_new_btn.setStyleSheet(
-                "QPushButton { border: 1px solid rgba(56, 189, 248, 0.55); border-radius: 8px; }"
-            )
+            self.whats_new_btn.setIcon(get_icon("lightbulb", theme_key=self._current_theme, color="#38BDF8", size=14))
+            self.whats_new_btn.setStyleSheet(self._rail_utility_qss(active=True, accent_col="#38BDF8"))
         else:
             self.whats_new_btn.setToolTip("Novità, bug fix e suggerimenti nascosti")
-            self.whats_new_btn.setIcon(get_icon("lightbulb", theme_key=self._current_theme, role="subtitle", size=15))
-            self.whats_new_btn.setStyleSheet("")
+            self.whats_new_btn.setIcon(get_icon("lightbulb", theme_key=self._current_theme, role="subtitle", size=14))
+            self.whats_new_btn.setStyleSheet(self._rail_utility_qss())
 
     def _open_whats_new_dialog(self, initial_filter: str = "all"):
         dlg = WhatsNewDialog(
@@ -9112,26 +9272,18 @@ class FlowLocalHub(QMainWindow):
         pal = self._active_palette()
         if has_warning:
             dot_col = "#F59E0B"
-            label = "● Avviso"
-            tip = "Uno o più servizi richiedono attenzione — Clicca per aprire la diagnostica"
+            tip = "● Avviso — Uno o più servizi richiedono attenzione (clicca per diagnostica)"
         else:
             dot_col = "#10B981"
-            label = "● GPU" if GPU_AVAILABLE else "● Pronto"
-            tip = "Tutti i sistemi operativi — Clicca per aprire la diagnostica e i log"
-        self.system_status_pill.setText(label)
+            mode_lbl = "GPU attiva" if GPU_AVAILABLE else "CPU pronta"
+            tip = f"● {mode_lbl} — Tutti i sistemi operativi (clicca per diagnostica e log)"
+        self.system_status_pill.setText("●")
         self.system_status_pill.setToolTip(tip)
+        hover_bg = pal.get("nav_hover") or "rgba(148, 163, 184, 0.16)"
         self.system_status_pill.setStyleSheet(
-            f"QPushButton {{"
-            f"  background-color: {pal['pill_bg']};"
-            f"  color: {dot_col};"
-            f"  border: 1px solid {pal['pill_border']};"
-            f"  border-radius: 12px;"
-            f"  padding: 0 9px;"
-            f"  font-size: 11px;"
-            f"  font-weight: 700;"
-            f"  min-height: 24px;"
-            f"}}"
-            f"QPushButton:hover {{ background-color: {pal['pill_hover_bg']}; border-color: {dot_col}; }}"
+            f"QPushButton {{ background-color: transparent; color: {dot_col}; border: 1px solid transparent; "
+            f"border-radius: 7px; padding: 0px; font-size: 12px; font-weight: 700; min-height: 25px; max-height: 25px; }}"
+            f"QPushButton:hover {{ background-color: {hover_bg}; border-color: {dot_col}; }}"
         )
 
     def _open_diagnostics_dialog(self):
@@ -10095,7 +10247,7 @@ class FlowLocalHub(QMainWindow):
         self._refresh_pomo_subjects()
         self._refresh_weekly_study_summary()
         self._update_pomo_ui()
-        self.pomo_popover.show_below(self.pomo_top_pill)
+        self.pomo_popover.show_beside(self.pomo_top_pill)
 
     def _refresh_pomo_subjects(self):
         if not hasattr(self, "pomo_subject_combo"):
@@ -10229,24 +10381,20 @@ class FlowLocalHub(QMainWindow):
         if hasattr(self, "pomo_top_pill"):
             is_active = self._pomo_running or (0 < self._pomo_remaining_secs < self._pomo_total_secs)
             tkey = getattr(self, "_current_theme", "obsidian")
+            self.pomo_top_pill.setText("")
             if is_active:
                 role = "success" if self._pomo_mode == "break" else "accent"
                 col = resolve_icon_color(tkey, role)
-                prefix = "☕ " if self._pomo_mode == "break" else ""
-                self.pomo_top_pill.setText(f" {prefix}{time_str}")
-                self.pomo_top_pill.setIcon(get_icon("clock", theme_key=tkey, role=role, size=13))
-                self.pomo_top_pill.setIconSize(QSize(13, 13))
-                self.pomo_top_pill.setStyleSheet(
-                    f"QPushButton#FilterPill {{ padding: 0 10px; font-size: 11px; min-height: 26px; "
-                    f"font-weight: 700; border: 1px solid {col}; color: {col}; }}"
-                )
+                phase_lbl = "Pausa" if self._pomo_mode == "break" else "Focus"
+                self.pomo_top_pill.setIcon(get_icon("clock", theme_key=tkey, role=role, size=14))
+                self.pomo_top_pill.setIconSize(QSize(14, 14))
+                self.pomo_top_pill.setToolTip(f"Timer Pomodoro ({phase_lbl}: {time_str}) — Clicca per aprire")
+                self.pomo_top_pill.setStyleSheet(self._rail_utility_qss(active=True, accent_col=col))
             else:
-                self.pomo_top_pill.setText("")
                 self.pomo_top_pill.setIcon(get_icon("clock", theme_key=tkey, role="subtitle", size=14))
                 self.pomo_top_pill.setIconSize(QSize(14, 14))
-                self.pomo_top_pill.setStyleSheet(
-                    "padding: 0 8px; font-size: 11px; min-height: 26px; font-weight: 600;"
-                )
+                self.pomo_top_pill.setToolTip("Timer Pomodoro — Avvia una sessione Focus senza lasciare la pagina")
+                self.pomo_top_pill.setStyleSheet(self._rail_utility_qss())
             self.pomo_top_pill.setVisible(True)
 
     def _jump_to_flowtime_focus(self):

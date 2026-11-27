@@ -39,6 +39,7 @@ from PyQt6.QtWidgets import (
     QDialog,
     QFileDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -76,6 +77,7 @@ from ui.group_channel_views import (
     GroupScheduleChannelWidget,
 )
 from ui.live_record_bar import LiveRecordBar
+from ui.orb_radial_menu import TopOrbAnchorWidget
 from ui.sbobina_timeline import SbobinaTimelineWidget
 from ui.icons import get_icon, resolve_icon_color
 from ui.scientific_editor import DictationGhostLineEdit, ScientificNoteEditor
@@ -446,6 +448,7 @@ class WorkspaceSwitcherButton(QPushButton):
     joinOrCreateRequested = pyqtSignal()
     removeGroupRequested = pyqtSignal(int)
     openGroupBoardRequested = pyqtSignal(int)
+    copyDriveLinkRequested = pyqtSignal(int)
     openGraphRequested = pyqtSignal()
 
     def __init__(self, theme_key: str = "obsidian", parent: Optional[QWidget] = None):
@@ -539,6 +542,14 @@ class WorkspaceSwitcherButton(QPushButton):
             act_add.triggered.connect(self.joinOrCreateRequested.emit)
         else:
             cur_gid = int(self._active_group_id)
+            cur_grp = next((x for x in self._groups if int(x["id"]) == cur_gid), None)
+            drive_fid = str((cur_grp or {}).get("drive_folder_id") or "").strip()
+            if drive_fid:
+                act_copy = menu.addAction(
+                    get_icon("link", theme_key=self._theme_key, role="accent", size=15),
+                    "Copia link invito Drive",
+                )
+                act_copy.triggered.connect(lambda: self.copyDriveLinkRequested.emit(cur_gid))
             act_board = menu.addAction(
                 get_icon("board", theme_key=self._theme_key, role="accent", size=15),
                 "Bacheca & Impostazioni Gruppo",
@@ -1128,7 +1139,7 @@ _RailDropButton = _RailOrbButton
 
 
 class GroupDiscordRail(QFrame):
-    """Barra verticale stile Discord/Orb-Glass sul lato sinistro di FlowNotes per cambiare gruppo."""
+    """Rail verticale globale stile Discord/Orb-Glass (Orb in cima, Workspace al centro, Utility in basso)."""
 
     workspaceSelected = pyqtSignal(object)  # None (Locale) oppure group_id (int)
     graphRequested = pyqtSignal()
@@ -1136,6 +1147,7 @@ class GroupDiscordRail(QFrame):
     joinOrCreateRequested = pyqtSignal()
     changeGroupColorRequested = pyqtSignal(int, str)
     openGroupBoardRequested = pyqtSignal(int)
+    copyDriveLinkRequested = pyqtSignal(int)
     removeGroupRequested = pyqtSignal(int)
     nodeDroppedOnWorkspace = pyqtSignal(object, object)  # target_group_id (int | None), payload dict
 
@@ -1159,9 +1171,17 @@ class GroupDiscordRail(QFrame):
         self.setFixedWidth(62)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(0, 10, 0, 10)
-        root.setSpacing(8)
+        root.setContentsMargins(0, 8, 0, 10)
+        root.setSpacing(6)
         root.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+
+        # In cima al Rail globale: Segnaposto per l'unico vero Voice Orb + Dock Mondi
+        self.orb_anchor = TopOrbAnchorWidget(size=44, parent=self)
+        root.addWidget(self.orb_anchor, 0, Qt.AlignmentFlag.AlignHCenter)
+
+        self._orb_sep = QFrame(self)
+        self._orb_sep.setFixedSize(26, 1)
+        root.addWidget(self._orb_sep, 0, Qt.AlignmentFlag.AlignHCenter)
 
         # Bottone Quaderno Locale (centrato con capsula luminosa sul bordo sinistro)
         loc_row = QWidget(self)
@@ -1263,7 +1283,37 @@ class GroupDiscordRail(QFrame):
         fc_lay.addWidget(fc_right_spacer)
         root.addWidget(fc_row, 0, Qt.AlignmentFlag.AlignHCenter)
 
+        # Griglia compatta 2x3 per utility globali (Pomodoro, Spotify, Lettura, Novità, GPU, Impostazioni)
+        self.utility_grid_host = QWidget(self)
+        self.utility_grid_host.setFixedWidth(58)
+        self.utility_grid_host.setStyleSheet("background: transparent;")
+        self.utility_grid = QGridLayout(self.utility_grid_host)
+        self.utility_grid.setContentsMargins(2, 2, 2, 2)
+        self.utility_grid.setHorizontalSpacing(4)
+        self.utility_grid.setVerticalSpacing(4)
+        root.addWidget(self.utility_grid_host, 0, Qt.AlignmentFlag.AlignHCenter)
+
+        # Slot inferiore per Account Google circolare
+        self.account_slot_host = QWidget(self)
+        self.account_slot_host.setFixedWidth(58)
+        self.account_slot_host.setStyleSheet("background: transparent;")
+        self.account_slot = QHBoxLayout(self.account_slot_host)
+        self.account_slot.setContentsMargins(0, 2, 0, 0)
+        self.account_slot.setSpacing(0)
+        self.account_slot.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        root.addWidget(self.account_slot_host, 0, Qt.AlignmentFlag.AlignHCenter)
+
         self._apply_rail_chrome()
+
+    def add_utility_button(self, row: int, col: int, btn: QPushButton):
+        """Inserisce un pulsante compatto 25x25 nella griglia utility inferiore del Rail."""
+        btn.setFixedSize(25, 25)
+        self.utility_grid.addWidget(btn, row, col, Qt.AlignmentFlag.AlignCenter)
+
+    def set_account_button(self, btn: QPushButton):
+        """Inserisce il badge avatar Account in fondo al Rail globale."""
+        btn.setFixedSize(32, 32)
+        self.account_slot.addWidget(btn, 0, Qt.AlignmentFlag.AlignCenter)
 
     def active_group_id(self) -> Optional[int]:
         return self._active_group_id
@@ -1323,6 +1373,8 @@ class GroupDiscordRail(QFrame):
         self.setStyleSheet(
             f"QFrame#NKGroupDiscordRail {{ background-color: {bg}; border-right: 1px solid {bd}; }}"
         )
+        if hasattr(self, "_orb_sep"):
+            self._orb_sep.setStyleSheet(f"background-color: {sep_col}; border: none;")
         self._top_sep.setStyleSheet(f"background-color: {sep_col}; border: none;")
         self._bottom_sep.setStyleSheet(f"background-color: {sep_col}; border: none;")
         self.add_btn.configure_orb(
@@ -1441,9 +1493,17 @@ class GroupDiscordRail(QFrame):
             f"QMenu::item:selected {{ background-color: {hv}; }}"
             f"QMenu::separator {{ height: 1px; background-color: {bd}; margin: 4px 8px; }}"
         )
+        drive_fid = str(group_rec.get("drive_folder_id") or "").strip()
+        if drive_fid:
+            act_copy = menu.addAction(
+                get_icon("link", theme_key=self._theme_key, role="accent", size=14),
+                "Copia link invito Drive",
+            )
+            act_copy.triggered.connect(lambda: self.copyDriveLinkRequested.emit(gid))
+
         act_board = menu.addAction(
             get_icon("board", theme_key=self._theme_key, role="accent", size=14),
-            "Apri Bacheca Gruppo",
+            "Apri Bacheca & Impostazioni",
         )
         act_board.triggered.connect(lambda: self.openGroupBoardRequested.emit(gid))
 
@@ -2280,10 +2340,36 @@ class GroupBoardWidget(QWidget):
         self.scroll_vbox.addWidget(sec_members)
 
         if not members_detailed:
-            empty_m = QLabel("Nessun membro registrato nel manifest del gruppo.")
-            empty_m.setObjectName("Muted")
-            empty_m.setWordWrap(True)
-            self.scroll_vbox.addWidget(empty_m)
+            mcard = QFrame()
+            mcard.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+            mcard.setStyleSheet(
+                f"QFrame {{ background-color: {card_bg}; border: 1px solid {card_bd}; border-radius: 8px; }}"
+            )
+            ml = QHBoxLayout(mcard)
+            ml.setContentsMargins(10, 7, 10, 7)
+            ml.setSpacing(8)
+            av = QLabel("TU")
+            av.setFixedSize(26, 26)
+            av.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            av.setStyleSheet(
+                f"background-color: {gcol}; color: #FFFFFF; border-radius: 13px; "
+                "font-size: 10px; font-weight: 700; border: none;"
+            )
+            ml.addWidget(av)
+            mlbl = QLabel("Tu · Sessione corrente (Locale)")
+            mlbl.setWordWrap(True)
+            mlbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+            mlbl.setStyleSheet("background: transparent; border: none;")
+            ml.addWidget(mlbl, 1)
+            r_pill = QLabel("Amministratore" if is_admin else "Utente")
+            r_col = gcol if is_admin else sub_col
+            r_pill.setStyleSheet(
+                f"background-color: {_hex_to_rgba(r_col, 0.16)}; color: {r_col}; "
+                f"border: 1px solid {_hex_to_rgba(r_col, 0.4)}; border-radius: 10px; "
+                "padding: 2px 8px; font-size: 11px; font-weight: 600;"
+            )
+            ml.addWidget(r_pill)
+            self.scroll_vbox.addWidget(mcard)
         else:
             for m in members_detailed:
                 if not isinstance(m, dict):
@@ -2573,6 +2659,7 @@ class EditorPane(QWidget):
     deleteGroupNoteFromBoardRequested = pyqtSignal(object, int, dict)
     channelRefreshRequested = pyqtSignal(object)                          # pane
     channelCreatePostRequested = pyqtSignal(object, str, str, str)        # pane, title, body, tag
+    channelEditPostRequested = pyqtSignal(object, str, str, str, str)     # pane, post_id, title, body, tag
     channelAddCommentRequested = pyqtSignal(object, str, str)             # pane, post_id, body
     channelTogglePinPostRequested = pyqtSignal(object, str)               # pane, post_id
     channelDeletePostRequested = pyqtSignal(object, str)                  # pane, post_id
@@ -2907,6 +2994,9 @@ class EditorPane(QWidget):
         self.posts_channel_widget.refreshRequested.connect(lambda: self.channelRefreshRequested.emit(self))
         self.posts_channel_widget.createPostRequested.connect(
             lambda title, body, tag: self.channelCreatePostRequested.emit(self, title, body, tag)
+        )
+        self.posts_channel_widget.editPostRequested.connect(
+            lambda pid, title, body, tag: self.channelEditPostRequested.emit(self, pid, title, body, tag)
         )
         self.posts_channel_widget.addCommentRequested.connect(
             lambda pid, body: self.channelAddCommentRequested.emit(self, pid, body)

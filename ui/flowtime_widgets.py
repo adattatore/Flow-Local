@@ -2131,6 +2131,20 @@ class PomodoroPopover(QFrame):
         self.show()
         self.raise_()
 
+    def show_beside(self, anchor: QWidget):
+        """Mostra il popover alla destra del pulsante anchor (ideale per il Rail sinistro globale)."""
+        self.adjustSize()
+        pos = anchor.mapToGlobal(QPoint(anchor.width() + 12, anchor.height() - self.height()))
+        screen = QApplication.screenAt(anchor.mapToGlobal(QPoint(0, 0))) or QApplication.primaryScreen()
+        if screen is not None:
+            geo = screen.availableGeometry()
+            x = max(geo.left() + 8, min(pos.x(), geo.right() - self.width() - 8))
+            y = max(geo.top() + 8, min(pos.y(), geo.bottom() - self.height() - 8))
+            pos = QPoint(x, y)
+        self.move(pos)
+        self.show()
+        self.raise_()
+
 
 class ExamAddDialog(QDialog):
     """Dialogo compatto per aggiungere una scadenza o un appello d'esame collegato opzionalmente a una cartella."""

@@ -91,7 +91,7 @@ class SbobinaTimelineWidget(QWidget):
             return 0.0
         if self.isVisible() and vp.isVisible():
             try:
-                return float(vp.mapTo(self, QPoint(0, 0)).y())
+                return float(self.mapFromGlobal(vp.mapToGlobal(QPoint(0, 0))).y())
             except Exception:
                 pass
         return float(vp.y())

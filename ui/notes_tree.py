@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Optional
 
-from PyQt6.QtCore import QMimeData, QModelIndex, QPoint, QRect, QRectF, Qt, pyqtSignal
+from PyQt6.QtCore import QMimeData, QModelIndex, QPoint, QRect, QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
     QBrush,
     QColor,
@@ -28,6 +28,7 @@ from PyQt6.QtGui import (
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QHeaderView,
     QMenu,
     QStyle,
     QStyledItemDelegate,
@@ -100,6 +101,7 @@ class SamsungNotesItemDelegate(QStyledItemDelegate):
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex):
         opt = QStyleOptionViewItem(option)
         self.initStyleOption(opt, index)
+        opt.textElideMode = Qt.TextElideMode.ElideRight
 
         is_folder = bool(index.data(ROLE_IS_FOLDER))
         count_val = index.data(ROLE_COUNT)
@@ -108,25 +110,31 @@ class SamsungNotesItemDelegate(QStyledItemDelegate):
         status_icon = index.data(ROLE_STATUS_ICON)
         dot_color = index.data(ROLE_ACTIVITY_DOT)
 
-        # Riserva spazio fisso a destra: evita che il titolo venga coperto o si sposti su hover
-        right_reserve = 0
-        if is_folder and not is_locked:
-            right_reserve = 56
-        elif count_val is not None:
-            right_reserve = 32
-        elif isinstance(status_icon, QIcon) and not status_icon.isNull():
-            right_reserve = 26
-        if dot_color:
-            right_reserve = max(right_reserve + 16, 24)
+        # Copia esplicita del QRect (evita aliasing mutabile di Qt/SIP) ancorata al viewport reale
+        raw_rect = QRect(opt.rect)
+        vp_right = self._tree.viewport().rect().right() if self._tree is not None else raw_rect.right()
+        eff_right = min(raw_rect.right(), vp_right)
+        saved_rect = QRect(raw_rect.left(), raw_rect.top(), max(0, eff_right - raw_rect.left() + 1), raw_rect.height())
 
-        # Disegna background/selezione/icona/testo standard con spazio riservato
-        saved_rect = opt.rect
+        # Colonna destra allineata verticalmente: badge sempre nella stessa posizione fissa a destra
+        right_reserve = 0
+        if count_val is not None:
+            right_reserve = 34
+        if is_folder and not is_locked:
+            right_reserve = max(right_reserve + 24, 58)
+        elif isinstance(status_icon, QIcon) and not status_icon.isNull():
+            right_reserve += 22
+        if dot_color:
+            right_reserve = max(right_reserve + 14, 24)
+
         if right_reserve > 0:
-            opt.rect = saved_rect.adjusted(0, 0, -right_reserve, 0)
+            avail_w = max(40, saved_rect.width() - right_reserve)
+            opt.rect = QRect(saved_rect.left(), saved_rect.top(), avail_w, saved_rect.height())
             # Disegna prima l'highlight su tutta la riga
             style = opt.widget.style() if opt.widget else None
             if style is not None:
                 bg_opt = QStyleOptionViewItem(option)
+                bg_opt.rect = QRect(saved_rect)
                 bg_opt.text = ""
                 bg_opt.icon = QIcon()
                 style.drawControl(QStyle.ControlElement.CE_ItemViewItem, bg_opt, painter, opt.widget)
@@ -146,13 +154,13 @@ class SamsungNotesItemDelegate(QStyledItemDelegate):
         row_rect = saved_rect
         cur_right = row_rect.right() - 8
 
-        # Numero note discreto a destra (solo testo, nessuno sfondo)
+        # Numero note fisso a destra, allineato su un'unica colonna verticale
         if count_val is not None:
             txt = str(count_val)
             bf = QFont("Segoe UI", 8)
             bf.setWeight(QFont.Weight.DemiBold)
             painter.setFont(bf)
-            w = max(20, painter.fontMetrics().horizontalAdvance(txt) + 4)
+            w = max(24.0, float(painter.fontMetrics().horizontalAdvance(txt) + 4))
             count_rect = QRectF(cur_right - w, row_rect.top(), w, row_rect.height())
             is_selected = bool(option.state & QStyle.StateFlag.State_Selected)
             num_col = QColor(pal.get("title", "#F8FAFC") if is_selected else pal.get("subtitle", "#94A3B8"))
@@ -187,7 +195,7 @@ class SamsungNotesItemDelegate(QStyledItemDelegate):
             status_icon.paint(painter, icon_rect)
             cur_right -= icon_sz + 4
 
-        # Pulsante rapido ⋯ su hover per cartelle modificabili, nello slot fisso a sinistra del numero
+        # Pulsante rapido ⋯ su hover per cartelle modificabili, a sinistra del numero
         if is_folder and not is_locked and is_hovered:
             btn_rect = QRectF(cur_right - 20, row_rect.top() + (row_rect.height() - 18) / 2.0, 20.0, 18.0)
             self._tree._hovered_action_rect = (btn_rect, index)
@@ -256,8 +264,19 @@ class SamsungNotesTreeWidget(QTreeWidget):
         self.setAnimated(True)
         self.setMouseTracking(True)
         self.setRootIsDecorated(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.header().setStretchLastSection(True)
+        self.header().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.setItemDelegate(SamsungNotesItemDelegate(self))
+
+        # Stato auto-espansione su hover durante Drag & Drop (senza sporcare Smart Accordion)
+        self._dnd_hover_item: Optional[QTreeWidgetItem] = None
+        self._dnd_auto_expand_suppress: bool = False
+        self._dnd_expand_timer = QTimer(self)
+        self._dnd_expand_timer.setSingleShot(True)
+        self._dnd_expand_timer.setInterval(550)
+        self._dnd_expand_timer.timeout.connect(self._on_dnd_hover_expand_timeout)
 
         # Drag & Drop interno + verso TabBar/EditorPane
         self.setDragEnabled(True)
@@ -279,7 +298,7 @@ class SamsungNotesTreeWidget(QTreeWidget):
         self._emit_group_category_toggle(item, False)
 
     def _emit_group_category_toggle(self, item: QTreeWidgetItem, expanded: bool):
-        if self.signalsBlocked() or item is None:
+        if self.signalsBlocked() or getattr(self, "_dnd_auto_expand_suppress", False) or item is None:
             return
         data = item.data(0, ROLE_NODE_DATA)
         if data and data[0] == "group_category" and len(data) >= 3:
@@ -287,6 +306,42 @@ class SamsungNotesTreeWidget(QTreeWidget):
             cid = str(cat_dict.get("id") or "")
             if cid:
                 self.groupCategoryToggled.emit(int(data[1]), cid, bool(expanded))
+
+    def _on_dnd_hover_expand_timeout(self):
+        item = self._dnd_hover_item
+        if item is None or item.isExpanded():
+            return
+        self._dnd_auto_expand_suppress = True
+        try:
+            item.setExpanded(True)
+        finally:
+            self._dnd_auto_expand_suppress = False
+
+    def _cancel_dnd_hover_expand(self):
+        self._dnd_expand_timer.stop()
+        self._dnd_hover_item = None
+
+    def dragMoveEvent(self, event):
+        pos = event.position().toPoint() if hasattr(event, "position") else event.pos()
+        item = self.itemAt(pos)
+        data = item.data(0, ROLE_NODE_DATA) if item is not None else None
+        is_expandable = bool(
+            item is not None
+            and not item.isExpanded()
+            and data
+            and data[0] in ("group_category", "folder", "group_subject")
+        )
+        if is_expandable:
+            if item is not self._dnd_hover_item:
+                self._dnd_hover_item = item
+                self._dnd_expand_timer.start()
+        else:
+            self._cancel_dnd_hover_expand()
+        super().dragMoveEvent(event)
+
+    def dragLeaveEvent(self, event):
+        self._cancel_dnd_hover_expand()
+        super().dragLeaveEvent(event)
 
     def set_theme_palette(self, palette: Dict[str, str]):
         self._palette = dict(palette or {})
@@ -601,6 +656,7 @@ class SamsungNotesTreeWidget(QTreeWidget):
 
     def dropEvent(self, event):
         """Gestisce Drag & Drop di note, cestino, preferiti, materie gruppo e sottocartelle."""
+        self._cancel_dnd_hover_expand()
         drag_data = None
         if event.mimeData() and event.mimeData().hasFormat("application/x-flownotes-node"):
             try:

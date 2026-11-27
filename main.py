@@ -548,9 +548,12 @@ def main():
 
     orb.on_open_hub = toggle_hub
 
-    # Modalità Fantasma: l'orb resta nascosto in IDLE e compare solo durante la dettatura
-    orb.hide()
-    # L'Hub non si apre automaticamente all'avvio: resta accessibile dall'icona nella system tray.
+    # Stato IDLE del Voice Orb: visibile o Modalità Fantasma in base alle Impostazioni utente
+    saved_show_idle = (db.get_setting("voice_orb_show_idle", "0") or "0").strip().lower()
+    orb.set_show_idle(saved_show_idle in ("1", "true", "on", "yes"))
+    # Apertura automatica dell'Hub all'avvio se abilitata nelle Impostazioni (default ON)
+    saved_open_hub = (db.get_setting("open_hub_on_startup", "1") or "1").strip().lower()
+    open_hub_on_startup = saved_open_hub in ("1", "true", "on", "yes")
 
     # 4. System Tray Icon nativa Qt
     tray = QSystemTrayIcon()
@@ -742,6 +745,8 @@ def main():
     tray.activated.connect(lambda reason: toggle_hub() if reason == QSystemTrayIcon.ActivationReason.Trigger else None)
     tray.show()
     QTimer.singleShot(150, lambda: show_startup_welcome(orb=orb))
+    if open_hub_on_startup:
+        QTimer.singleShot(280, toggle_hub)
 
     # 5. Dual Key Engine con Hook Globale soppressivo non-bloccante e recovery da standby
     start_key_action_worker(engine)

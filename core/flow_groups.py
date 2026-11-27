@@ -2526,6 +2526,68 @@ class FlowGroupsManager:
                 return updated
         raise ValueError("Post non trovato.")
 
+    def edit_channel_post(
+        self,
+        group_rec: Dict[str, Any],
+        channel_id: str,
+        post_id: str,
+        title: str,
+        body: str,
+        tag: str = "Discussione",
+        author: str = "",
+    ) -> Dict[str, Any]:
+        """Modifica titolo, testo o tag di un post esistente (autore o admin), preservando i commenti."""
+        manifest = self.read_group_manifest(group_rec)
+        entries = self._list_channel_jsons(group_rec, channel_id, interactive=True)
+        target_fn = ""
+        target_data: Optional[Dict[str, Any]] = None
+        for fn, data in entries:
+            if fn.startswith("post_") and str(data.get("id") or os.path.splitext(fn)[0]) == post_id:
+                target_fn = fn
+                target_data = data
+                break
+        if target_data is None:
+            raise ValueError("Post non trovato.")
+
+        ident = self._current_author_identity(author)
+        is_adm = self.is_admin(group_rec, manifest, author=author)
+        entry_email = (target_data.get("author_email") or "").strip().lower()
+        entry_name = (target_data.get("author_name") or "").strip().lower()
+        cur_email = (ident.get("email") or "").strip().lower()
+        cur_name = (ident.get("name") or "").strip().lower()
+        is_owner = bool(
+            (cur_email and entry_email and cur_email == entry_email)
+            or (cur_name and entry_name and cur_name == entry_name)
+        )
+        if not (is_adm or is_owner):
+            raise PermissionError("Puoi modificare solo i tuoi post o essere Amministratore.")
+
+        clean_title = (title or "").strip()
+        clean_body = (body or "").strip()
+        if not clean_title and not clean_body:
+            raise ValueError("Inserisci un titolo o un testo per il post.")
+
+        now_iso = _utc_iso()
+        updated = dict(target_data)
+        updated["title"] = clean_title or "Post senza titolo"
+        updated["body"] = clean_body
+        updated["tag"] = (tag or updated.get("tag") or "Discussione").strip() or "Discussione"
+        updated["updated_at_utc"] = now_iso
+        updated["edited_at_utc"] = now_iso
+        updated["edited_by"] = ident["name"]
+        self._write_channel_json(group_rec, channel_id, target_fn, updated, interactive=True)
+        self._touch_channel_activity(group_rec, channel_id, now_iso)
+
+        safe_pid = sanitize_filename(post_id)
+        comments: List[Dict[str, Any]] = []
+        for fn, data in entries:
+            if fn.startswith(f"comment_{safe_pid}_") or (fn.startswith("comment_") and str(data.get("post_id") or "") == post_id):
+                comments.append(dict(data))
+        comments.sort(key=lambda c: c.get("created_at_utc") or "")
+        updated["comments"] = comments
+        updated["_filename"] = target_fn
+        return updated
+
     def delete_channel_post(
         self,
         group_rec: Dict[str, Any],

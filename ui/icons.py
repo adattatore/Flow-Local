@@ -116,6 +116,7 @@ ICON_MAP: Dict[str, str] = {
     "briefcase": "ph.briefcase-light",
     "pin_fill": "ph.push-pin-fill",
     "external_link": "ph.arrow-square-out-light",
+    "music": "ph.music-notes-light",
 }
 
 _qta_ready: Optional[bool] = None
