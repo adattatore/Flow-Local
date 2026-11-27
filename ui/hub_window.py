@@ -1505,7 +1505,8 @@ class FlowLocalHub(QMainWindow):
         onb_actions.addWidget(onb_insert_btn)
 
         onb_actions.addStretch(1)
-        onb_dismiss_btn = _make_button("Continua solo con trascrizione vocale", "ghost")
+        onb_dismiss_btn = _make_button("Solo voce", "ghost")
+        onb_dismiss_btn.setToolTip("Continua solo con trascrizione vocale senza AI")
         onb_dismiss_btn.clicked.connect(self._on_dismiss_ai_onboarding)
         onb_actions.addWidget(onb_dismiss_btn)
         onb_layout.addLayout(onb_actions)
@@ -9374,7 +9375,9 @@ class FlowLocalHub(QMainWindow):
 
         self.ft_search_input = QLineEdit()
         self.ft_search_input.setPlaceholderText("Cerca eventi, To-Do o aule...")
-        self.ft_search_input.setFixedWidth(260)
+        self.ft_search_input.setMinimumWidth(120)
+        self.ft_search_input.setMaximumWidth(260)
+        self.ft_search_input.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.ft_search_input.setMinimumHeight(36)
         self.ft_search_input.textChanged.connect(self._on_ft_search_changed)
         top_ctrl.addWidget(self.ft_search_input)

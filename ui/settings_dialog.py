@@ -1,13 +1,16 @@
 """Finestra Impostazioni FlowLocal (2 colonne: Aspetto, Motore AI & Hardware, Audio, Google & Gruppi)."""
 
 from typing import Any, Dict, List, Optional, Tuple
+import math
 import os
 import threading
 
 from PyQt6.QtCore import (
-    Qt, QTimer, QSize, QPropertyAnimation, QEasingCurve, QThread, QUrl, pyqtSignal,
+    Qt, QTimer, QSize, QPointF, QPropertyAnimation, QEasingCurve, QThread, QUrl, pyqtSignal,
 )
-from PyQt6.QtGui import QDesktopServices, QFont, QFontDatabase, QPixmap
+from PyQt6.QtGui import (
+    QColor, QDesktopServices, QFont, QFontDatabase, QLinearGradient, QPainter, QPen, QPixmap, QRadialGradient,
+)
 from PyQt6.QtWidgets import (
     QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame,
     QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea,
@@ -46,6 +49,82 @@ from ui.welcome_splash import (
     normalize_startup_animation_mode,
     show_startup_welcome,
 )
+from ui.voice_orb import normalize_idle_position
+
+
+class _IdleOrbMiniPreview(QWidget):
+    """Piccola anteprima animata (26x26) del Mini Voice Orb in stato IDLE per le Impostazioni."""
+
+    def __init__(self, active: bool = True, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self._active = bool(active)
+        self._phase = 0.0
+        self.setFixedSize(26, 26)
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._tick)
+
+    def set_active(self, active: bool):
+        self._active = bool(active)
+        self.update()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self._timer.isActive():
+            self._timer.start(16)
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        if self._timer.isActive():
+            self._timer.stop()
+
+    def _tick(self):
+        if self._active:
+            self._phase += 0.03
+            self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        cx, cy = self.width() * 0.5, self.height() * 0.5
+        core_r = 9.0
+
+        if not self._active:
+            painter.setBrush(QColor(15, 23, 42, 70))
+            painter.setPen(QPen(QColor(148, 163, 184, 95), 1.0, Qt.PenStyle.DashLine))
+            painter.drawEllipse(QPointF(cx, cy), core_r, core_r)
+            return
+
+        base_grad = QRadialGradient(cx, cy, core_r)
+        base_grad.setColorAt(0.0, QColor(13, 18, 31, 230))
+        base_grad.setColorAt(1.0, QColor(8, 10, 18, 210))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(base_grad)
+        painter.drawEllipse(QPointF(cx, cy), core_r, core_r)
+
+        painter.save()
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Screen)
+        for fc, ang, r_mul in (
+            (QColor(56, 189, 248, 225), self._phase, 0.78),
+            (QColor(168, 85, 247, 210), self._phase * 1.25 + 2.1, 0.72),
+            (QColor(16, 185, 129, 200), -self._phase * 0.90 + 4.2, 0.66),
+        ):
+            fx = cx + (core_r * 0.22) * math.cos(ang)
+            fy = cy + (core_r * 0.22) * math.sin(ang * 1.15)
+            fr = core_r * r_mul
+            fg = QRadialGradient(fx, fy, fr)
+            fg.setColorAt(0.0, fc)
+            fg.setColorAt(1.0, QColor(fc.red(), fc.green(), fc.blue(), 0))
+            painter.setBrush(fg)
+            painter.drawEllipse(QPointF(fx, fy), fr, fr)
+        painter.restore()
+
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        rim = QLinearGradient(cx - core_r, cy - core_r, cx + core_r, cy + core_r)
+        rim.setColorAt(0.0, QColor(56, 189, 248, 110))
+        rim.setColorAt(0.5, QColor(168, 85, 247, 95))
+        rim.setColorAt(1.0, QColor(16, 185, 129, 110))
+        painter.setPen(QPen(rim, 1.0))
+        painter.drawEllipse(QPointF(cx, cy), core_r, core_r)
 
 
 _SYMBOLIC_FONT_EXACT = {
@@ -1030,14 +1109,60 @@ class HubSettingsDialog(QDialog):
         )
         startup_sec.addWidget(self.open_hub_startup_chk)
 
-        self.voice_orb_idle_chk = QCheckBox("Mostra l'indicatore Voice Orb sullo schermo quando in attesa (IDLE)")
+        idle_on = (db.get_setting("voice_orb_show_idle", "1") or "1").strip().lower() in ("1", "true", "on", "yes")
+        idle_row = QHBoxLayout()
+        idle_row.setSpacing(8)
+        self.voice_orb_idle_preview = _IdleOrbMiniPreview(active=idle_on)
+        idle_row.addWidget(self.voice_orb_idle_preview)
+
+        self.voice_orb_idle_chk = QCheckBox("Mostra la piccola icona Voice Orb sullo schermo in attesa (IDLE)")
         self.voice_orb_idle_chk.setToolTip(
-            "Quando attivo, una discreta pillola Orb resta visibile sullo schermo per mostrare che la dettatura è pronta."
+            "Quando attivo, un discreto mini-orb con i 3 fuochi resta visibile sopra la barra delle applicazioni "
+            "quando lavori fuori dall'Hub."
         )
-        self.voice_orb_idle_chk.setChecked((db.get_setting("voice_orb_show_idle", "0") or "0").strip() == "1")
+        self.voice_orb_idle_chk.setChecked(idle_on)
         self.voice_orb_idle_chk.setCursor(Qt.CursorShape.PointingHandCursor)
         self.voice_orb_idle_chk.toggled.connect(self._on_voice_orb_idle_toggled)
-        startup_sec.addWidget(self.voice_orb_idle_chk)
+        idle_row.addWidget(self.voice_orb_idle_chk, 1)
+        startup_sec.addLayout(idle_row)
+
+        idle_desc = _make_label(
+            "Un discreto mini-orb fluttuante resta visibile sopra la barra delle applicazioni quando l'Hub è in background.",
+            "PageSubtitle",
+            wrap=True,
+        )
+        idle_desc.setContentsMargins(34, 0, 0, 0)
+        startup_sec.addWidget(idle_desc)
+
+        pos_row = QHBoxLayout()
+        pos_row.setSpacing(8)
+        pos_row.setContentsMargins(34, 2, 0, 0)
+        pos_lbl = _make_label("Posizione icona", "CardBody")
+        pos_lbl.setMinimumWidth(110)
+        pos_row.addWidget(pos_lbl)
+
+        saved_idle_pos = normalize_idle_position(db.get_setting("voice_orb_idle_position", "bottom_center"))
+        self._idle_pos_grp = QButtonGroup(self)
+        self._idle_pos_grp.setExclusive(True)
+        self._idle_pos_btns: Dict[str, QPushButton] = {}
+        for idx, (p_key, p_lbl) in enumerate([
+            ("bottom_left", "Basso Sinistra"),
+            ("bottom_center", "Basso Centro"),
+            ("bottom_right", "Basso Destra"),
+        ]):
+            p_btn = QPushButton(p_lbl)
+            p_btn.setObjectName("FilterPill")
+            p_btn.setCheckable(True)
+            p_btn.setChecked(saved_idle_pos == p_key)
+            p_btn.setEnabled(idle_on)
+            p_btn.setMinimumHeight(30)
+            p_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            p_btn.clicked.connect(lambda _c=False, k=p_key: self._on_voice_orb_idle_position_changed(k))
+            self._idle_pos_grp.addButton(p_btn, idx)
+            self._idle_pos_btns[p_key] = p_btn
+            pos_row.addWidget(p_btn)
+        pos_row.addStretch(1)
+        startup_sec.addLayout(pos_row)
 
         layout.addLayout(startup_sec)
         layout.addWidget(_make_divider())
@@ -1203,9 +1328,21 @@ class HubSettingsDialog(QDialog):
 
     def _on_voice_orb_idle_toggled(self, checked: bool):
         db.set_setting("voice_orb_show_idle", "1" if checked else "0")
+        if hasattr(self, "voice_orb_idle_preview"):
+            self.voice_orb_idle_preview.set_active(bool(checked))
+        if hasattr(self, "_idle_pos_btns"):
+            for btn in self._idle_pos_btns.values():
+                btn.setEnabled(bool(checked))
         orb = getattr(self.hub, "voice_orb", None)
         if orb is not None and hasattr(orb, "set_show_idle"):
             orb.set_show_idle(bool(checked))
+
+    def _on_voice_orb_idle_position_changed(self, pos_key: str):
+        norm_pos = normalize_idle_position(pos_key)
+        db.set_setting("voice_orb_idle_position", norm_pos)
+        orb = getattr(self.hub, "voice_orb", None)
+        if orb is not None and hasattr(orb, "set_idle_position"):
+            orb.set_idle_position(norm_pos)
 
     def _on_auto_duck_toggled(self, checked: bool):
         audio_ducker.set_enabled(bool(checked))

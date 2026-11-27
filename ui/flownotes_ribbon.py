@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
 
-from PyQt6.QtCore import QAbstractAnimation, QEasingCurve, QPoint, QPropertyAnimation, QSize, Qt, pyqtSignal
+from PyQt6.QtCore import QAbstractAnimation, QEasingCurve, QEvent, QPoint, QPropertyAnimation, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QIcon, QIntValidator, QPainter, QPixmap
 from PyQt6.QtWidgets import (
     QButtonGroup,
@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QMenu,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QStackedWidget,
     QToolButton,
@@ -106,6 +107,18 @@ class _RibbonGroupWidget(QWidget):
         self.caption_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.caption_lbl.setFixedHeight(13)
         root.addWidget(self.caption_lbl, 0)
+
+
+class _ActivePageStackedWidget(QStackedWidget):
+    """QStackedWidget che adatta sizeHint/minimumSizeHint alla sola scheda attiva."""
+
+    def sizeHint(self) -> QSize:
+        cur = self.currentWidget()
+        return cur.sizeHint() if cur is not None else super().sizeHint()
+
+    def minimumSizeHint(self) -> QSize:
+        cur = self.currentWidget()
+        return cur.minimumSizeHint() if cur is not None else super().minimumSizeHint()
 
 
 class FlowNotesRibbonWidget(QWidget):
@@ -204,6 +217,7 @@ class FlowNotesRibbonWidget(QWidget):
         self._dividers: List[QFrame] = []
 
         self.setObjectName("FlowNotesRibbon")
+        self.setMinimumWidth(0)
         root = QVBoxLayout(self)
         root.setContentsMargins(10, 2, 10, 2)
         root.setSpacing(4)
@@ -211,6 +225,7 @@ class FlowNotesRibbonWidget(QWidget):
         # ---- 1. TAB STRIP SUPERIORE ----
         tab_bar = QWidget(self)
         tab_bar.setObjectName("RibbonTabBar")
+        tab_bar.setMinimumWidth(0)
         tab_bar.setFixedHeight(28)
         tab_lay = QHBoxLayout(tab_bar)
         tab_lay.setContentsMargins(2, 0, 2, 0)
@@ -251,19 +266,65 @@ class FlowNotesRibbonWidget(QWidget):
         tab_lay.addWidget(self.btn_collapse)
         root.addWidget(tab_bar)
 
-        # ---- 2. FLOATING ROUNDED RIBBON CARD ----
+        # ---- 2. FLOATING ROUNDED RIBBON CARD (CON SCROLL ORIZZONTALE PER FINESTRE STRETTE) ----
         self.ribbon_card = QFrame(self)
         self.ribbon_card.setObjectName("FlowNotesRibbonCard")
+        self.ribbon_card.setMinimumWidth(0)
         self.ribbon_card.setMinimumHeight(0)
         self.ribbon_card.setMaximumHeight(0)
         card_lay = QHBoxLayout(self.ribbon_card)
-        card_lay.setContentsMargins(6, 2, 6, 2)
-        card_lay.setSpacing(0)
-        card_lay.setAlignment(Qt.AlignmentFlag.AlignTop)
+        card_lay.setContentsMargins(4, 2, 4, 2)
+        card_lay.setSpacing(2)
+        card_lay.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
-        self.stack = QStackedWidget(self.ribbon_card)
+        self.btn_scroll_left = QToolButton(self.ribbon_card)
+        self.btn_scroll_left.setObjectName("RibbonScrollBtn")
+        self.btn_scroll_left.setText("‹")
+        self.btn_scroll_left.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_scroll_left.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_scroll_left.setFixedWidth(20)
+        self.btn_scroll_left.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
+        self.btn_scroll_left.setToolTip("Scorri barra a sinistra")
+        self.btn_scroll_left.clicked.connect(lambda: self._scroll_ribbon_by(-180))
+        self.btn_scroll_left.hide()
+        card_lay.addWidget(self.btn_scroll_left)
+
+        self._ribbon_scroll = QScrollArea(self.ribbon_card)
+        self._ribbon_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._ribbon_scroll.setWidgetResizable(True)
+        self._ribbon_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._ribbon_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._ribbon_scroll.setMinimumWidth(0)
+        self._ribbon_scroll.setFixedHeight(self._CARD_HEIGHT - 4)
+        self._ribbon_scroll.setStyleSheet(
+            "QScrollArea { background: transparent; border: none; }"
+            "QScrollArea > QWidget > QWidget { background: transparent; }"
+        )
+        self._ribbon_scroll.viewport().setAutoFillBackground(False)
+        self._ribbon_scroll.viewport().installEventFilter(self)
+
+        self.stack = _ActivePageStackedWidget(self._ribbon_scroll)
         self.stack.setFixedHeight(self._CARD_HEIGHT - 4)
-        card_lay.addWidget(self.stack, 1)
+        self.stack.setMinimumWidth(0)
+        self.stack.setStyleSheet("background: transparent;")
+        self._ribbon_scroll.setWidget(self.stack)
+        card_lay.addWidget(self._ribbon_scroll, 1)
+
+        self.btn_scroll_right = QToolButton(self.ribbon_card)
+        self.btn_scroll_right.setObjectName("RibbonScrollBtn")
+        self.btn_scroll_right.setText("›")
+        self.btn_scroll_right.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_scroll_right.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_scroll_right.setFixedWidth(20)
+        self.btn_scroll_right.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
+        self.btn_scroll_right.setToolTip("Scorri barra a destra")
+        self.btn_scroll_right.clicked.connect(lambda: self._scroll_ribbon_by(180))
+        self.btn_scroll_right.hide()
+        card_lay.addWidget(self.btn_scroll_right)
+
+        hbar = self._ribbon_scroll.horizontalScrollBar()
+        hbar.valueChanged.connect(lambda _v=0: self._update_scroll_buttons())
+        hbar.rangeChanged.connect(lambda _mn=0, _mx=0: self._update_scroll_buttons())
         root.addWidget(self.ribbon_card)
 
         self._build_edita_tab()
@@ -994,13 +1055,66 @@ class FlowNotesRibbonWidget(QWidget):
             self.set_collapsed(False)
         else:
             self._sync_tab_checked_state()
+        QTimer.singleShot(0, lambda: self._sync_ribbon_scroll_state(reset_pos=True))
 
     def is_collapsed(self) -> bool:
         return self._collapsed
 
+    def _scroll_ribbon_by(self, dx: int):
+        if not hasattr(self, "_ribbon_scroll"):
+            return
+        hbar = self._ribbon_scroll.horizontalScrollBar()
+        hbar.setValue(hbar.value() + int(dx))
+
+    def _update_scroll_buttons(self):
+        if not hasattr(self, "_ribbon_scroll"):
+            return
+        hbar = self._ribbon_scroll.horizontalScrollBar()
+        mx = hbar.maximum()
+        val = hbar.value()
+        show_left = (mx > 2 and val > 0)
+        show_right = (mx > 2 and val < mx - 1)
+        if hasattr(self, "btn_scroll_left"):
+            self.btn_scroll_left.setVisible(show_left)
+        if hasattr(self, "btn_scroll_right"):
+            self.btn_scroll_right.setVisible(show_right)
+
+    def _sync_ribbon_scroll_state(self, reset_pos: bool = False):
+        if not hasattr(self, "_ribbon_scroll") or not hasattr(self, "stack"):
+            return
+        cur_page = self.stack.currentWidget()
+        vp_w = max(0, self._ribbon_scroll.viewport().width())
+        if cur_page is not None:
+            need_w = max(vp_w, cur_page.sizeHint().width())
+            self.stack.setMinimumWidth(need_w)
+            self.stack.updateGeometry()
+            self.stack.resize(need_w, self._CARD_HEIGHT - 4)
+        if reset_pos:
+            self._ribbon_scroll.horizontalScrollBar().setValue(0)
+        self._update_scroll_buttons()
+
+    def eventFilter(self, obj, event):
+        if hasattr(self, "_ribbon_scroll") and obj is self._ribbon_scroll.viewport():
+            if event.type() == QEvent.Type.Wheel:
+                hbar = self._ribbon_scroll.horizontalScrollBar()
+                if hbar.maximum() > 0:
+                    delta = event.angleDelta().y() or event.angleDelta().x()
+                    if delta != 0:
+                        hbar.setValue(hbar.value() - int(delta * 0.5))
+                        return True
+        return super().eventFilter(obj, event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._apply_tab_bar_qss()
+        self._sync_ribbon_scroll_state(reset_pos=False)
+        QTimer.singleShot(0, self._sync_ribbon_scroll_state)
+
     def _on_collapse_anim_finished(self):
         if self._collapsed:
             self.ribbon_card.setVisible(False)
+        else:
+            QTimer.singleShot(0, self._sync_ribbon_scroll_state)
 
     def hideEvent(self, event):
         if self._collapse_anim is not None and self._collapse_anim.state() == QAbstractAnimation.State.Running:
@@ -1020,12 +1134,15 @@ class FlowNotesRibbonWidget(QWidget):
         if not animate or not self.isVisible():
             self.ribbon_card.setMaximumHeight(0 if self._collapsed else self._CARD_HEIGHT)
             self.ribbon_card.setVisible(not self._collapsed)
+            if not self._collapsed:
+                QTimer.singleShot(0, self._sync_ribbon_scroll_state)
             return
 
         if not self._collapsed:
             if not self.ribbon_card.isVisible():
                 self.ribbon_card.setMaximumHeight(0)
                 self.ribbon_card.setVisible(True)
+            QTimer.singleShot(0, self._sync_ribbon_scroll_state)
             start_h = max(0, min(self._CARD_HEIGHT, self.ribbon_card.maximumHeight()))
             self._collapse_anim.setDuration(160)
             self._collapse_anim.setStartValue(start_h)
@@ -1252,6 +1369,7 @@ class FlowNotesRibbonWidget(QWidget):
         if nav_bd.startswith("#"):
             accent = nav_bd
 
+        h_pad = 7 if (self.width() > 0 and self.width() < 500) else 11
         for idx, btn in enumerate(self.tab_buttons):
             tab_accent = self._active_group_color if (idx == 2 and self._active_group_color) else accent
             if idx == 2 and self._active_group_color:
@@ -1261,7 +1379,7 @@ class FlowNotesRibbonWidget(QWidget):
                 btn.setIcon(QIcon())
             btn.setStyleSheet(
                 f"QPushButton#RibbonTabBtn {{ background: transparent; border: none; border-bottom: 2.5px solid transparent; "
-                f"color: {sub}; font-size: 11.5px; font-weight: 500; padding: 2px 11px; margin: 0px; }}"
+                f"color: {sub}; font-size: 11.5px; font-weight: 500; padding: 2px {h_pad}px; margin: 0px; }}"
                 f"QPushButton#RibbonTabBtn:hover {{ color: {title}; background-color: {hv}; border-top-left-radius: 5px; border-top-right-radius: 5px; }}"
                 f"QPushButton#RibbonTabBtn:checked {{ color: {title}; font-weight: 700; border-bottom: 2.5px solid {tab_accent}; }}"
             )
@@ -1302,6 +1420,8 @@ class FlowNotesRibbonWidget(QWidget):
             f"QComboBox#RibbonFontSizeCombo:hover {{ border: 1px solid {chk_bd}; }}"
             f"QComboBox#RibbonFontSizeCombo::drop-down {{ border: none; width: 16px; }}"
             f"QComboBox#RibbonFontSizeCombo QAbstractItemView {{ background-color: {tile_bg}; color: {fg}; border: 1px solid {card_bd}; selection-background-color: {hv}; }}"
+            f"QToolButton#RibbonScrollBtn {{ background-color: {tile_bg}; border: 1px solid {card_bd}; border-radius: 5px; color: {fg}; font-size: 15px; font-weight: 700; padding: 0px; }}"
+            f"QToolButton#RibbonScrollBtn:hover {{ background-color: {hv}; color: {title_fg}; }}"
         )
 
         self.btn_collapse.setStyleSheet(

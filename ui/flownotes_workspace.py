@@ -23,6 +23,7 @@ from PyQt6.QtGui import (
     QColor,
     QDrag,
     QFont,
+    QFontMetrics,
     QIcon,
     QLinearGradient,
     QMouseEvent,
@@ -1788,8 +1789,10 @@ class BreadcrumbBar(QWidget):
         self._current_subject: str = "Generale"
         self._groups: List[Dict[str, Any]] = []
         self._current_tab: Optional[TabContext] = None
+        self._full_path_text: str = ""
         self.setObjectName("NKBreadcrumbBar")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setMinimumWidth(0)
 
         lay = QHBoxLayout(self)
         lay.setContentsMargins(14, 4, 12, 4)
@@ -1814,7 +1817,8 @@ class BreadcrumbBar(QWidget):
 
         self.path_lbl = QLabel("")
         self.path_lbl.setObjectName("NKBreadcrumbPath")
-        self.path_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.path_lbl.setMinimumWidth(0)
+        self.path_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         lay.addWidget(self.path_lbl, 1, Qt.AlignmentFlag.AlignVCenter)
 
         # Stato Lock + Switch Stato Nota
@@ -2017,17 +2021,44 @@ class BreadcrumbBar(QWidget):
 
         menu.exec(self.status_switch_btn.mapToGlobal(QPoint(0, self.status_switch_btn.height() + 4)))
 
+    def _set_path_text(self, text: str):
+        self._full_path_text = text or ""
+        self.path_lbl.setToolTip(self._full_path_text)
+        self._update_responsive_breadcrumb()
+
+    def _update_responsive_breadcrumb(self):
+        tab = self._current_tab
+        compact = (self.width() > 0 and self.width() < 470)
+        if tab is not None and tab.workspace_type in ("local", "group"):
+            self.root_btn.setVisible(not compact)
+            self.sep_1.setVisible(not compact)
+        full = self._full_path_text
+        if not full:
+            self.path_lbl.setText("")
+            return
+        avail = self.path_lbl.width()
+        if avail > 20:
+            fm = QFontMetrics(self.path_lbl.font())
+            self.path_lbl.setText(fm.elidedText(full, Qt.TextElideMode.ElideRight, max(24, avail - 4)))
+        else:
+            self.path_lbl.setText(full if len(full) <= 28 else full[:27] + "…")
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_responsive_breadcrumb()
+
     def update_from_tab(self, tab: Optional[TabContext]):
         self._current_tab = tab
         default_root_qss = getattr(self, "_default_root_btn_qss", "")
         if tab is None:
             if default_root_qss:
                 self.root_btn.setStyleSheet(default_root_qss)
+            self.root_btn.setVisible(True)
             self.root_btn.setText("Il mio Quaderno")
             self.sep_1.setVisible(False)
             self.subj_btn.setVisible(False)
             self.sep_2.setVisible(False)
-            self.path_lbl.setText("")
+            self._set_path_text("")
             self.lock_pill.setVisible(False)
             self.status_switch_btn.setVisible(False)
             self.btn_acquire_lock.setVisible(False)
@@ -2045,11 +2076,12 @@ class BreadcrumbBar(QWidget):
                 "font-size: 11.5px; font-weight: 700; padding: 2px 8px; border-radius: 6px; }"
                 f"QPushButton:hover {{ background-color: {_hex_to_rgba(gcol, 0.25)}; }}"
             )
+            self.root_btn.setVisible(True)
             self.root_btn.setText(gname)
             self.sep_1.setVisible(True)
             self.subj_btn.setVisible(False)
             self.sep_2.setVisible(False)
-            self.path_lbl.setText("Bacheca & Stato Sbobine")
+            self._set_path_text("Bacheca & Stato Sbobine")
             self.lock_pill.setVisible(False)
             self.status_switch_btn.setVisible(False)
             self.btn_acquire_lock.setVisible(False)
@@ -2067,6 +2099,7 @@ class BreadcrumbBar(QWidget):
                 "font-size: 11.5px; font-weight: 700; padding: 2px 8px; border-radius: 6px; }"
                 f"QPushButton:hover {{ background-color: {_hex_to_rgba(gcol, 0.25)}; }}"
             )
+            self.root_btn.setVisible(True)
             self.root_btn.setText(gname)
             self.sep_1.setVisible(True)
             cat_lbl = (tab.category_name or "").strip()
@@ -2074,7 +2107,7 @@ class BreadcrumbBar(QWidget):
             self.subj_btn.setVisible(bool(cat_lbl))
             self.sep_2.setVisible(bool(cat_lbl))
             ch_title = (tab.title or "canale").lstrip("#")
-            self.path_lbl.setText(f"#{ch_title}")
+            self._set_path_text(f"#{ch_title}")
             self.lock_pill.setVisible(False)
             self.status_switch_btn.setVisible(False)
             self.btn_acquire_lock.setVisible(False)
@@ -2100,7 +2133,7 @@ class BreadcrumbBar(QWidget):
             self.subj_btn.setText(subj)
             self.subj_btn.setVisible(True)
             self.sep_2.setVisible(True)
-            self.path_lbl.setText(title if len(title) <= 28 else title[:27] + "…")
+            self._set_path_text(title)
 
             self.btn_publish_local.setVisible(False)
             self.btn_copy_local.setVisible(False)
@@ -2167,7 +2200,7 @@ class BreadcrumbBar(QWidget):
         self.subj_btn.setText(subj)
         self.subj_btn.setVisible(True)
         self.sep_2.setVisible(True)
-        self.path_lbl.setText(title if len(title) <= 28 else title[:27] + "…")
+        self._set_path_text(title)
         self.lock_pill.setVisible(False)
         self.btn_acquire_lock.setVisible(False)
         self.btn_publish_group.setVisible(False)
@@ -2856,7 +2889,9 @@ class EditorPane(QWidget):
         self.editor_subject.setObjectName("NKEditorPill")
         self.editor_subject.setPlaceholderText("Cartella")
         self.editor_subject.setFixedHeight(24)
+        self.editor_subject.setMinimumWidth(48)
         self.editor_subject.setMaximumWidth(150)
+        self.editor_subject.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         meta_grid.addWidget(self.editor_subject)
 
         self._meta_sep1 = QLabel("›")
@@ -2867,7 +2902,9 @@ class EditorPane(QWidget):
         self.editor_topic.setObjectName("NKEditorPill")
         self.editor_topic.setPlaceholderText("Argomento")
         self.editor_topic.setFixedHeight(24)
+        self.editor_topic.setMinimumWidth(48)
         self.editor_topic.setMaximumWidth(150)
+        self.editor_topic.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         meta_grid.addWidget(self.editor_topic)
 
         sep2 = QLabel("·")
@@ -2878,6 +2915,7 @@ class EditorPane(QWidget):
         self.editor_type.setObjectName("NKEditorPillCombo")
         self.editor_type.addItems(["appunto", "sbobina", "slide"])
         self.editor_type.setFixedHeight(24)
+        self.editor_type.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         meta_grid.addWidget(self.editor_type)
 
         sep3 = QLabel("·")
@@ -2888,6 +2926,7 @@ class EditorPane(QWidget):
         self.editor_profile.setObjectName("NKEditorPillCombo")
         self.editor_profile.addItems(["Alessandro", "Giada"])
         self.editor_profile.setFixedHeight(24)
+        self.editor_profile.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         meta_grid.addWidget(self.editor_profile)
 
         meta_grid.addStretch(1)
@@ -3115,10 +3154,11 @@ class EditorPane(QWidget):
     def _sync_reading_column_margins(self):
         target_w = 760 if self._reading_mode else 840
         avail_w = self.width()
+        base_pad = 14 if (avail_w > 0 and avail_w < 520) else 24
         if not self._full_width_mode and avail_w > target_w + 64:
-            pad_x = max(24, (avail_w - target_w) // 2)
+            pad_x = max(base_pad, (avail_w - target_w) // 2)
         else:
-            pad_x = 24
+            pad_x = base_pad
         if hasattr(self, "_header_vbox"):
             self._header_vbox.setContentsMargins(pad_x, 12, pad_x, 0)
         if hasattr(self, "editor_body"):

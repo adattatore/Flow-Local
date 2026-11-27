@@ -548,8 +548,10 @@ def main():
 
     orb.on_open_hub = toggle_hub
 
-    # Stato IDLE del Voice Orb: visibile o Modalità Fantasma in base alle Impostazioni utente
-    saved_show_idle = (db.get_setting("voice_orb_show_idle", "0") or "0").strip().lower()
+    # Stato IDLE del Voice Orb: visibile (mini-orb discreto) o Modalità Fantasma in base alle Impostazioni utente
+    saved_show_idle = (db.get_setting("voice_orb_show_idle", "1") or "1").strip().lower()
+    saved_idle_pos = (db.get_setting("voice_orb_idle_position", "bottom_center") or "bottom_center").strip().lower()
+    orb.set_idle_position(saved_idle_pos)
     orb.set_show_idle(saved_show_idle in ("1", "true", "on", "yes"))
     # Apertura automatica dell'Hub all'avvio se abilitata nelle Impostazioni (default ON)
     saved_open_hub = (db.get_setting("open_hub_on_startup", "1") or "1").strip().lower()
@@ -692,6 +694,7 @@ def main():
     def on_toggle_pause():
         is_paused = engine.toggle_pause()
         tray.setIcon(create_tray_icon(active=not is_paused))
+        orb.set_paused(is_paused)
         pause_act.setIcon(resume_icon if is_paused else pause_icon)
         pause_act.setText("Riprendi Dettatura" if is_paused else "Sospendi Dettatura")
 

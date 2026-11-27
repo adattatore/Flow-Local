@@ -219,6 +219,56 @@ def strip_markdown_syntax(text: str) -> str:
     s = re.sub(r"\s+", " ", s).strip()
     return s
 
+
+_EXT_STATUS_LINE_RE = re.compile(r"^(\s*)[-*]\s+\[status:[a-z_]+\]\s*(.*)$")
+_EXT_CALLOUT_LINE_RE = re.compile(r"^>\s*\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION|INFO)\]\s*(.*)$", re.IGNORECASE)
+_EXT_AI_NOTE_START_RE = re.compile(r"^:::ai-note\s*(.*)$", re.IGNORECASE)
+_EXT_FILE_EMBED_RE = re.compile(r"\[📄\s+([^\]]+)\]\([^)]+\)")
+
+
+def markdown_to_external_plain_text(md_text: str) -> str:
+    """Pulisce i marker interni di FlowNotes (es. - [status:todo], [!NOTE], :::ai-note) per il copia-incolla in app esterne."""
+    if not md_text:
+        return ""
+    out_lines: List[str] = []
+    in_code_fence = False
+    for raw_line in md_text.splitlines():
+        stripped = raw_line.strip()
+        if stripped.startswith("```"):
+            in_code_fence = not in_code_fence
+            out_lines.append(raw_line)
+            continue
+        if in_code_fence:
+            out_lines.append(raw_line)
+            continue
+
+        m_st = _EXT_STATUS_LINE_RE.match(raw_line)
+        if m_st:
+            indent, body = m_st.group(1), m_st.group(2)
+            clean_body = _EXT_FILE_EMBED_RE.sub(r"\1", body)
+            out_lines.append(f"{indent}- {clean_body}".rstrip())
+            continue
+
+        m_co = _EXT_CALLOUT_LINE_RE.match(raw_line)
+        if m_co:
+            clean_body = _EXT_FILE_EMBED_RE.sub(r"\1", m_co.group(1).strip())
+            if clean_body:
+                out_lines.append(clean_body)
+            continue
+
+        m_ai = _EXT_AI_NOTE_START_RE.match(stripped)
+        if m_ai:
+            title = m_ai.group(1).strip()
+            if title:
+                out_lines.append(title)
+            continue
+
+        if stripped == ":::":
+            continue
+
+        out_lines.append(_EXT_FILE_EMBED_RE.sub(r"\1", raw_line))
+    return "\n".join(out_lines)
+
 # Cache (formula, is_display, dark_mode) -> (base64_png, width_px, height_px)
 _LATEX_PNG_CACHE: Dict[Tuple[str, bool, bool], Tuple[str, int, int]] = {}
 
@@ -4036,7 +4086,7 @@ class ScientificNoteEditor(QTextEdit):
                 if md != "":
                     mime = QMimeData()
                     mime.setData(FLOWNOTES_MD_MIME, md.encode("utf-8"))
-                    mime.setText(md)
+                    mime.setText(markdown_to_external_plain_text(md))
                     if base_mime is not None and base_mime.hasHtml():
                         mime.setHtml(base_mime.html())
                     return mime

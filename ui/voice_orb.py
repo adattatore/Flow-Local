@@ -533,6 +533,16 @@ class WhisOrbBubble(QWidget):
         super().leaveEvent(event)
 
 
+IDLE_POSITIONS = ("bottom_left", "bottom_center", "bottom_right")
+
+
+def normalize_idle_position(pos: Optional[str]) -> str:
+    key = (pos or "").strip().lower()
+    if key in IDLE_POSITIONS:
+        return key
+    return "bottom_center"
+
+
 class OrbSignalBridge(QObject):
     change_state = pyqtSignal(str)
     feed_audio_signal = pyqtSignal(object)
@@ -545,11 +555,13 @@ class OrbSignalBridge(QObject):
     startup_splash_signal = pyqtSignal()
     launch_target_signal = pyqtSignal(int, int)
     set_show_idle_signal = pyqtSignal(bool)
+    set_idle_position_signal = pyqtSignal(str)
+    set_paused_signal = pyqtSignal(bool)
 
 
 class VoiceOrbOverlay(QWidget):
-    IDLE_W = 60
-    IDLE_H = 22
+    IDLE_W = 32
+    IDLE_H = 32
     ACTIVE_W = 104
     ACTIVE_H = 104
     ORB_CX = 52.0
@@ -604,17 +616,24 @@ class VoiceOrbOverlay(QWidget):
         # Ancoraggio e trascinamento
         self.anchor_x = 0
         self.anchor_y = 0
+        self._idle_anchor_x = 0
+        self._idle_anchor_y = 0
+        self._idle_position = "bottom_center"
+        self._is_paused = False
         self._user_dragged = False
         self._drag_start = None
         self._drag_moved = False
         self._press_time = 0.0
-        self._show_idle = False
+        self._show_idle = True
         try:
             from database import db as _orb_db
-            _raw_idle = (_orb_db.get_setting("voice_orb_show_idle", "0") or "0").strip().lower()
+            _raw_idle = (_orb_db.get_setting("voice_orb_show_idle", "1") or "1").strip().lower()
             self._show_idle = _raw_idle in ("1", "true", "on", "yes")
+            _raw_pos = _orb_db.get_setting("voice_orb_idle_position", "bottom_center")
+            self._idle_position = normalize_idle_position(_raw_pos)
         except Exception:
-            self._show_idle = False
+            self._show_idle = True
+            self._idle_position = "bottom_center"
 
         # Signal bridge per chiamate esterne thread-safe
         self._in_app_orb_provider: Optional[Callable[[], Optional[Any]]] = None
@@ -633,6 +652,8 @@ class VoiceOrbOverlay(QWidget):
         self.bridge.startup_splash_signal.connect(self._play_startup_splash_slot)
         self.bridge.launch_target_signal.connect(self._launch_to_target_slot)
         self.bridge.set_show_idle_signal.connect(self._set_show_idle_slot)
+        self.bridge.set_idle_position_signal.connect(self._set_idle_position_slot)
+        self.bridge.set_paused_signal.connect(self._set_paused_slot)
 
         self._setup_window()
         self.whis_bubble = WhisOrbBubble(self)
@@ -668,6 +689,13 @@ class VoiceOrbOverlay(QWidget):
         avail = screen.availableGeometry()
         self.anchor_x = avail.x() + avail.width() // 2
         self.anchor_y = avail.y() + avail.height() - 48
+        self._idle_anchor_y = avail.y() + avail.height() - 20
+        if self._idle_position == "bottom_left":
+            self._idle_anchor_x = avail.x() + 26
+        elif self._idle_position == "bottom_right":
+            self._idle_anchor_x = avail.x() + avail.width() - 26
+        else:
+            self._idle_anchor_x = avail.x() + avail.width() // 2
 
     def _get_svg_renderer(self, color_hex: str) -> QSvgRenderer:
         """Restituisce un QSvgRenderer dalla cache per evitare allocazioni SVG a 60 FPS."""
@@ -708,16 +736,23 @@ class VoiceOrbOverlay(QWidget):
     def _apply_geometry_for_state(self, state: str, immediate: bool = False):
         target_w, h = self._compute_target_width(state)
         self._target_w = float(target_w)
-        if immediate or (state == "IDLE" and not self._startup_active and not (self.toast_message and time.time() < self.toast_end_time)):
+        is_pure_idle = (
+            state == "IDLE"
+            and not self._startup_active
+            and not (self.toast_message and time.time() < self.toast_end_time)
+        )
+        if immediate or is_pure_idle:
             self._anim_w = float(target_w)
             w = target_w
         else:
             w = int(round(self._anim_w))
 
+        ax = self._idle_anchor_x if (is_pure_idle and not self._user_dragged) else self.anchor_x
+        ay = self._idle_anchor_y if (is_pure_idle and not self._user_dragged) else self.anchor_y
         y_off = int(round(self._startup_y_offset)) if self._startup_active else 0
         self.setGeometry(
-            int(self.anchor_x - w / 2),
-            int(self.anchor_y + y_off - h / 2),
+            int(ax - w / 2),
+            int(ay + y_off - h / 2),
             w,
             h
         )
@@ -872,6 +907,27 @@ class VoiceOrbOverlay(QWidget):
                 self.update()
             else:
                 self.hide()
+
+    def set_idle_position(self, position: str):
+        """Imposta la posizione sullo schermo dell'icona IDLE (thread-safe)."""
+        self.bridge.set_idle_position_signal.emit(normalize_idle_position(position))
+
+    def _set_idle_position_slot(self, position: str):
+        self._idle_position = normalize_idle_position(position)
+        self._user_dragged = False
+        self._update_anchor_for_active_screen(force=True)
+        is_toast = bool(self.toast_message and time.time() < self.toast_end_time)
+        if self.state == "IDLE" and not is_toast and not self._startup_active and not self._launch_active:
+            self._apply_geometry_for_state("IDLE", immediate=True)
+            self.update()
+
+    def set_paused(self, paused: bool):
+        """Aggiorna lo stato di pausa della dettatura per attenuare il mini-orb IDLE (thread-safe)."""
+        self.bridge.set_paused_signal.emit(bool(paused))
+
+    def _set_paused_slot(self, paused: bool):
+        self._is_paused = bool(paused)
+        self.update()
 
     def set_state(self, new_state: str):
         self.bridge.change_state.emit(new_state)
@@ -1094,11 +1150,13 @@ class VoiceOrbOverlay(QWidget):
         self.toast_opacity += (target_toast - self.toast_opacity) * 0.22
         self._orb_scale += (target_scale - self._orb_scale) * 0.24
 
-        # Movimento fluido del plasma: lento in attesa, bloccato quando parli per enfatizzare le frequenze vocali
+        # Movimento fluido del plasma: calmo e discreto in IDLE, bloccato quando parli per enfatizzare le frequenze vocali
         cur_energy = float(max(np.mean(self.analyzer.current_levels), np.mean(self.analyzer.target_levels))) if is_listening else 0.0
         if is_listening:
             if cur_energy < 0.035:
                 self._plasma_phase += 0.025
+        elif self.state == "IDLE" and not is_toast_active:
+            self._plasma_phase += 0.018
         else:
             self._plasma_phase += 0.045
 
@@ -1150,15 +1208,18 @@ class VoiceOrbOverlay(QWidget):
 
         self.current_color = self._lerp_color(self.current_color, target_col, 0.15)
 
-        # Ghost Mode dopo inattività prolungata
-        if self.state == "IDLE":
+        # Ghost Mode discreto in IDLE e in stato pausa
+        if self.state == "IDLE" and not is_toast_active:
             idle_duration = time.time() - self.last_activity_time
-            if idle_duration > 120.0:
-                self.ghost_opacity += (0.25 - self.ghost_opacity) * 0.05
+            if self._is_paused:
+                target_ghost = 0.42
+            elif idle_duration > 45.0:
+                target_ghost = 0.50
             else:
-                self.ghost_opacity += (1.0 - self.ghost_opacity) * 0.1
+                target_ghost = 0.82
+            self.ghost_opacity += (target_ghost - self.ghost_opacity) * 0.06
         else:
-            self.ghost_opacity = 1.0
+            self.ghost_opacity += (1.0 - self.ghost_opacity) * 0.25
 
         self.update()
 
@@ -1263,48 +1324,79 @@ class VoiceOrbOverlay(QWidget):
             return
 
         # =========================================================
-        # 1. STATO IDLE PURO: BOTTONE SOTTILE MINIMALE (60x22 px)
+        # 1. STATO IDLE PURO: MINI VOICE ORB DISCRETO (32x32 px)
         # =========================================================
         if self.state == "IDLE" and not is_toast_active and not self._startup_active:
-            btn_w = float(self.width() - 2)
-            btn_h = float(self.height() - 2)
-            btn_rect = QRectF(1.0, 1.0, btn_w, btn_h)
-            radius = btn_h / 2.0
+            breath = math.sin(self.idle_breath * 0.75)
+            core_r = 8.6 + 0.45 * breath
 
-            # Sfondo Obsidian Glass scuro con micro-orb di pronto e icona microfono
-            painter.setBrush(QColor(14, 17, 26, 240))
-            breath_alpha = int(85 + 55 * math.sin(self.idle_breath))
-            painter.setPen(QPen(QColor(56, 189, 248, breath_alpha), 1.2))
-            painter.drawRoundedRect(btn_rect, radius, radius)
+            # Leggerissimo alone ambientale attorno al mini-orb
+            halo_r = core_r * 1.55
+            halo_grad = QRadialGradient(cx, cy, halo_r)
+            halo_a = 16 if self._is_paused else 34
+            halo_grad.setColorAt(0.0, QColor(56, 189, 248, halo_a) if not self._is_paused else QColor(148, 163, 184, halo_a))
+            halo_grad.setColorAt(1.0, QColor(56, 189, 248, 0))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(halo_grad)
+            painter.drawEllipse(QPointF(cx, cy), halo_r, halo_r)
 
-            # Mini-orb con 3 fuochi a sinistra (coerenza con la star dell'app)
-            orb_cx = btn_rect.left() + 13.0
-            orb_cy = cy
+            # Base circolare Obsidian scura per leggibilità su sfondi chiari e scuri
+            base_grad = QRadialGradient(cx, cy, core_r)
+            base_grad.setColorAt(0.0, QColor(13, 18, 31, 224))
+            base_grad.setColorAt(0.82, QColor(8, 10, 18, 212))
+            base_grad.setColorAt(1.0, QColor(8, 10, 18, 195))
+            painter.setBrush(base_grad)
+            painter.drawEllipse(QPointF(cx, cy), core_r, core_r)
+
+            # I 3 fuochi fluidi in miniatura (stesso stile canonico dell'Orb)
             painter.save()
             painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Screen)
             painter.setPen(Qt.PenStyle.NoPen)
-            for fc, ang, dr in (
-                (QColor(56, 189, 248, 210), self.idle_breath * 0.7, 4.8),
-                (QColor(168, 85, 247, 185), self.idle_breath * 0.9 + 2.1, 4.2),
-                (QColor(16, 185, 129, 175), -self.idle_breath * 0.6 + 4.2, 3.8),
-            ):
-                fx = orb_cx + 1.2 * math.cos(ang)
-                fy = orb_cy + 1.2 * math.sin(ang)
-                mg = QRadialGradient(fx, fy, dr)
-                mg.setColorAt(0.0, fc)
-                mg.setColorAt(1.0, QColor(fc.red(), fc.green(), fc.blue(), 0))
-                painter.setBrush(mg)
-                painter.drawEllipse(QPointF(fx, fy), dr, dr)
+            if self._is_paused:
+                flame_specs = (
+                    (QColor(148, 163, 184, 150), self._plasma_phase * 0.65, 0.72),
+                    (QColor(100, 116, 139, 135), self._plasma_phase * 0.85 + 2.1, 0.66),
+                    (QColor(71, 85, 105, 125), -self._plasma_phase * 0.55 + 4.2, 0.60),
+                )
+            else:
+                flame_specs = (
+                    (QColor(56, 189, 248, 225), self._plasma_phase, 0.78),
+                    (QColor(168, 85, 247, 210), self._plasma_phase * 1.25 + 2.1, 0.72),
+                    (QColor(16, 185, 129, 200), -self._plasma_phase * 0.90 + 4.2, 0.66),
+                )
+            orbit_r = core_r * 0.22
+            for fc, ang, r_mul in flame_specs:
+                fx = cx + orbit_r * math.cos(ang)
+                fy = cy + orbit_r * math.sin(ang * 1.15)
+                fr = core_r * r_mul
+                fg = QRadialGradient(fx, fy, fr)
+                fg.setColorAt(0.0, fc)
+                fg.setColorAt(0.62, QColor(fc.red(), fc.green(), fc.blue(), int(fc.alpha() * 0.45)))
+                fg.setColorAt(1.0, QColor(fc.red(), fc.green(), fc.blue(), 0))
+                painter.setBrush(fg)
+                painter.drawEllipse(QPointF(fx, fy), fr, fr)
+
+            # Nucleo luminoso centrale morbido
+            center_r = core_r * 0.36
+            cg = QRadialGradient(cx, cy, center_r)
+            cg.setColorAt(0.0, QColor(240, 249, 255, 55 if self._is_paused else 115))
+            cg.setColorAt(1.0, QColor(240, 249, 255, 0))
+            painter.setBrush(cg)
+            painter.drawEllipse(QPointF(cx, cy), center_r, center_r)
             painter.restore()
 
-            # Icona microfono vettoriale a destra (Lucide SVG in cache)
-            icon_color = "#38BDF8" if breath_alpha > 105 else "#CBD5E1"
-            svg_renderer = self._get_svg_renderer(icon_color)
-            icon_size = 12.5
-            svg_renderer.render(
-                painter,
-                QRectF(btn_rect.right() - 18.0, cy - icon_size / 2.0, icon_size, icon_size)
-            )
+            # Bordo vetroso sottilissimo
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            if self._is_paused:
+                painter.setPen(QPen(QColor(148, 163, 184, 55), 0.9))
+            else:
+                rim_a = 65 + int(22 * breath)
+                rim_grad = QLinearGradient(cx - core_r, cy - core_r, cx + core_r, cy + core_r)
+                rim_grad.setColorAt(0.0, QColor(56, 189, 248, rim_a))
+                rim_grad.setColorAt(0.5, QColor(168, 85, 247, int(rim_a * 0.9)))
+                rim_grad.setColorAt(1.0, QColor(16, 185, 129, rim_a))
+                painter.setPen(QPen(rim_grad, 0.95))
+            painter.drawEllipse(QPointF(cx, cy), core_r, core_r)
             return
 
         # =========================================================
