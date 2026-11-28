@@ -15,6 +15,7 @@ from typing import Dict
 
 APP_NAME = "FlowLocal"
 APP_VERSION = "3.3.0"
+GITHUB_REPO = "adattatore/Flow-Local"
 PWA_PUBLIC_URL = "https://adattatore.github.io/Flow-Local/"
 
 # Compilare qui prima della build di distribuzione per pre-configurare la sezione Amici:

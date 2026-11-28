@@ -1364,6 +1364,9 @@ class HubSettingsDialog(QDialog):
         hdr.setSpacing(8)
         hdr.addWidget(_make_label("Guida & Attivazione Servizi", "PageTitle"))
         hdr.addStretch(1)
+        check_upd_btn = _make_button("Controlla Aggiornamenti", "ghost")
+        check_upd_btn.clicked.connect(self._on_check_updates_from_settings)
+        hdr.addWidget(check_upd_btn)
         open_win_btn = _make_button("Apri in Finestra", "ghost")
         open_win_btn.clicked.connect(self._on_open_full_setup_guide)
         hdr.addWidget(open_win_btn)
@@ -1406,6 +1409,10 @@ class HubSettingsDialog(QDialog):
         if hasattr(self.hub, "_on_open_setup_guide"):
             self.accept()
             self.hub._on_open_setup_guide()
+
+    def _on_check_updates_from_settings(self):
+        if hasattr(self.hub, "_check_updates_manual"):
+            self.hub._check_updates_manual()
 
     def _on_stt_engine_changed(self):
         eng_val = normalize_stt_engine(self.stt_engine_combo.currentData())

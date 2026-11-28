@@ -144,6 +144,7 @@ from ui.flownotes_ribbon import FlowNotesRibbonWidget
 from ui.floating_whis_chat import FloatingWhisChat
 from ui.settings_dialog import HubSettingsDialog, GeminiKeyGuideDialog, GEMINI_AISTUDIO_URL
 from ui.setup_guide_dialog import SetupGuideDialog
+from ui.update_dialog import UpdateAvailableDialog, UpdateCheckWorker
 from core.gemini_client import (
     add_runtime_engine_listener,
     get_active_runtime_engine,
@@ -6964,6 +6965,7 @@ class FlowLocalHub(QMainWindow):
             "open_diagnostics": self._open_diagnostics_dialog,
             "open_onboarding": self._open_onboarding_wizard,
             "open_setup_guide": self._on_open_setup_guide,
+            "check_updates": self._check_updates_manual,
             "set_theme": self._set_theme,
             "navigate": self._on_nav_clicked,
         }
@@ -9773,6 +9775,66 @@ class FlowLocalHub(QMainWindow):
                 action_label="Apri Novità",
                 on_action=self._open_whats_new_dialog,
             )
+
+        # 3. Controllo silenzioso aggiornamenti GitHub Releases dopo 2.5s
+        QTimer.singleShot(2500, self._check_updates_background)
+
+    def _check_updates_background(self):
+        self._start_update_check(manual=False)
+
+    def _check_updates_manual(self):
+        self._start_update_check(manual=True)
+
+    def _start_update_check(self, manual: bool = False):
+        prev = getattr(self, "_update_check_worker", None)
+        if prev is not None and prev.isRunning():
+            return
+        w = UpdateCheckWorker(current_version=APP_VERSION, manual=manual, parent=self)
+        w.completed.connect(self._on_update_check_done, Qt.ConnectionType.QueuedConnection)
+        w.finished.connect(w.deleteLater)
+        self._update_check_worker = w
+        w.start()
+
+    def _on_update_check_done(self, info, manual: bool):
+        self._update_check_worker = None
+        if info is None:
+            if manual:
+                self.show_toast(
+                    "Impossibile contattare GitHub Releases in questo momento.",
+                    title="Controllo aggiornamenti",
+                    level="warning",
+                    duration_ms=4500,
+                )
+            return
+
+        if getattr(info, "available", False):
+            if manual:
+                self._open_update_dialog(info)
+            else:
+                self.show_toast(
+                    f"È disponibile FlowLocal v{info.latest_version} (installata v{info.current_version}).",
+                    title="Aggiornamento disponibile",
+                    level="info",
+                    duration_ms=10000,
+                    action_label="Aggiorna",
+                    on_action=lambda i=info: self._open_update_dialog(i),
+                )
+        elif manual:
+            self.show_toast(
+                f"FlowLocal v{APP_VERSION} è già all'ultima versione disponibile.",
+                title="Nessun aggiornamento",
+                level="success",
+                duration_ms=4500,
+            )
+
+    def _open_update_dialog(self, info):
+        dlg = UpdateAvailableDialog(
+            info,
+            parent=self,
+            theme_key=self._current_theme,
+            reading_mode=self._reading_mode,
+        )
+        dlg.exec()
 
     def _open_note_from_flowtime(self, note_id: int):
         """Apre direttamente in FlowNotes la nota cliccata da FlowTime."""

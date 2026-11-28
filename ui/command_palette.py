@@ -581,6 +581,14 @@ class GlobalCommandPalette(QDialog):
                 payload={"action": "open_setup_guide"},
             ),
             PaletteEntry(
+                kind="action",
+                title="Controlla Aggiornamenti FlowLocal",
+                subtitle="Verifica se è disponibile una nuova release su GitHub",
+                badge="Sistema",
+                icon_text="⬆️",
+                payload={"action": "check_updates"},
+            ),
+            PaletteEntry(
                 kind="nav",
                 title="Vai a FlowType",
                 subtitle="Dettatura vocale, cronologia e statistiche",
