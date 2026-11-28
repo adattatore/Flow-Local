@@ -8,14 +8,17 @@ salto rapido -10s / +10s, slider fluido mm:ss / mm:ss e velocità ciclica
 from __future__ import annotations
 
 import os
+import shutil
 from typing import Optional
 
 from PyQt6.QtCore import Qt, QUrl, pyqtSignal
 from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PyQt6.QtWidgets import (
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
     QSlider,
     QWidget,
@@ -39,6 +42,7 @@ class AudioSyncBar(QFrame):
     durationChangedMs = pyqtSignal(int)
     playbackStateChanged = pyqtSignal(bool)
     timelineToggled = pyqtSignal(bool)
+    renameSpeakersRequested = pyqtSignal()
 
     SPEED_STEPS = (1.0, 1.25, 1.5, 2.0)
 
@@ -124,6 +128,22 @@ class AudioSyncBar(QFrame):
         self.timeline_btn.setToolTip("Mostra o nascondi la timeline verticale sincronizzata della sbobina")
         self.timeline_btn.toggled.connect(self.timelineToggled.emit)
         layout.addWidget(self.timeline_btn)
+
+        self.speakers_btn = QPushButton("Parlanti", self)
+        self.speakers_btn.setObjectName("AudioSyncTimelineBtn")
+        self.speakers_btn.setFixedHeight(26)
+        self.speakers_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.speakers_btn.setToolTip("Rinomina un parlante in tutte le sue occorrenze nella nota")
+        self.speakers_btn.clicked.connect(self.renameSpeakersRequested.emit)
+        layout.addWidget(self.speakers_btn)
+
+        self.download_btn = QPushButton("Salva Audio", self)
+        self.download_btn.setObjectName("AudioSyncJumpBtn")
+        self.download_btn.setFixedHeight(26)
+        self.download_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.download_btn.setToolTip("Esporta una copia locale del file audio di questa registrazione")
+        self.download_btn.clicked.connect(self._on_download_audio_clicked)
+        layout.addWidget(self.download_btn)
 
     @property
     def player(self) -> QMediaPlayer:
@@ -243,3 +263,23 @@ class AudioSyncBar(QFrame):
 
     def _update_time_label(self, pos_ms: int, dur_ms: int):
         self.time_label.setText(f"{_format_ms(pos_ms)} / {_format_ms(dur_ms)}")
+
+    def _on_download_audio_clicked(self):
+        if not self._audio_path or not os.path.exists(self._audio_path):
+            QMessageBox.information(self, "Esporta Audio", "Nessun file audio disponibile per questa nota.")
+            return
+        base_name = os.path.basename(self._audio_path) or "registrazione.wav"
+        ext = os.path.splitext(base_name)[1].lower() or ".wav"
+        dest_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Salva file audio registrazione",
+            base_name,
+            f"Audio (*{ext});;Tutti i file (*.*)",
+        )
+        if not dest_path:
+            return
+        try:
+            shutil.copy2(self._audio_path, dest_path)
+            QMessageBox.information(self, "Audio esportato", f"Registrazione salvata in:\n{dest_path}")
+        except Exception as exc:
+            QMessageBox.warning(self, "Errore esportazione audio", str(exc))

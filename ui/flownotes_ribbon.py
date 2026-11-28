@@ -172,6 +172,7 @@ class FlowNotesRibbonWidget(QWidget):
     historyRequested = pyqtSignal()
     exportFormatRequested = pyqtSignal(str)
     deleteNoteRequested = pyqtSignal()
+    sendToFriendRequested = pyqtSignal()
 
     # Tab Studio
     studioViewToggled = pyqtSignal(bool)
@@ -181,6 +182,7 @@ class FlowNotesRibbonWidget(QWidget):
     liveRecordRequested = pyqtSignal()
     splitViewRequested = pyqtSignal()
     sendToSplitRequested = pyqtSignal()
+    sideDocumentRequested = pyqtSignal()
     focusModeRequested = pyqtSignal()
     proseWidthToggled = pyqtSignal(bool)
     favoriteToggled = pyqtSignal()
@@ -635,7 +637,10 @@ class FlowNotesRibbonWidget(QWidget):
         b_file.clicked.connect(self.insertFileRequested.emit)
         b_ocr = self._make_large_btn("OCR", "camera", "Estrai LaTeX o tabella da immagine appunti (Ctrl+Shift+V)")
         b_ocr.clicked.connect(self.insertOcrRequested.emit)
-        for b in (b_img, b_file, b_ocr):
+        b_doc = self._make_large_btn("PDF / Slide", "file", "Apri un PDF o presentazione affiancata con drag & drop")
+        b_doc.setMinimumWidth(68)
+        b_doc.clicked.connect(self.sideDocumentRequested.emit)
+        for b in (b_img, b_file, b_ocr, b_doc):
             grp_media.body_layout.addWidget(b)
         page_lay.addWidget(grp_media)
         self._add_group_divider(page_lay)
@@ -688,7 +693,15 @@ class FlowNotesRibbonWidget(QWidget):
         self.btn_copy_or_dup.setMinimumWidth(66)
         self.btn_copy_or_dup.clicked.connect(self._on_copy_or_dup_clicked)
 
-        for b in (self.btn_lock_action, self.btn_publish_group, self.btn_copy_or_dup):
+        self.btn_send_friend = self._make_large_btn(
+            "Invia Amico",
+            "share",
+            "Invia questa nota formattata ad un amico in-app o esporta .flownote",
+        )
+        self.btn_send_friend.setMinimumWidth(72)
+        self.btn_send_friend.clicked.connect(self.sendToFriendRequested.emit)
+
+        for b in (self.btn_lock_action, self.btn_publish_group, self.btn_copy_or_dup, self.btn_send_friend):
             grp_collab.body_layout.addWidget(b)
         page_lay.addWidget(grp_collab)
         self._add_group_divider(page_lay)
@@ -799,6 +812,15 @@ class FlowNotesRibbonWidget(QWidget):
         self.btn_send_split.setMinimumWidth(66)
         self.btn_send_split.clicked.connect(self.sendToSplitRequested.emit)
 
+        self.btn_side_doc = self._make_large_btn(
+            "Documento",
+            "file",
+            "Apri o chiudi pannello laterale PDF / Presentazioni con drag & drop",
+            checkable=True,
+        )
+        self.btn_side_doc.setMinimumWidth(70)
+        self.btn_side_doc.clicked.connect(self.sideDocumentRequested.emit)
+
         self.btn_focus = self._make_large_btn(
             "Focus",
             "expand",
@@ -824,7 +846,7 @@ class FlowNotesRibbonWidget(QWidget):
         )
         self.btn_favorite.clicked.connect(self.favoriteToggled.emit)
 
-        for b in (self.btn_split_view, self.btn_send_split, self.btn_focus, self.btn_full_width, self.btn_favorite):
+        for b in (self.btn_split_view, self.btn_send_split, self.btn_side_doc, self.btn_focus, self.btn_full_width, self.btn_favorite):
             grp_ws.body_layout.addWidget(b)
         page_lay.addWidget(grp_ws)
         page_lay.addStretch(1)
@@ -998,6 +1020,7 @@ class FlowNotesRibbonWidget(QWidget):
         menu = QMenu(self)
         menu.setStyleSheet(self._menu_stylesheet())
         for label, fmt in (
+            ("Pacchetto FlowNote (.flownote)", "flownote"),
             ("Markdown (.md)", "md"),
             ("Documento LaTeX (.tex)", "tex"),
             ("Documento Word (.docx)", "docx"),
@@ -1310,6 +1333,12 @@ class FlowNotesRibbonWidget(QWidget):
             self.btn_live_record.setChecked(bool(active))
             self.btn_live_record.setText("Stop Live" if active else "Registra Live")
             self.btn_live_record.blockSignals(False)
+
+    def set_side_document_active(self, active: bool):
+        if hasattr(self, "btn_side_doc"):
+            self.btn_side_doc.blockSignals(True)
+            self.btn_side_doc.setChecked(bool(active))
+            self.btn_side_doc.blockSignals(False)
 
     def _set_lock_button_visual(self, label: str, icon_name: str, *, enabled: bool, save_mode: bool):
         self.btn_lock_action.setText(label)

@@ -30,6 +30,7 @@ from core.ai_pipeline import (
     normalize_audio_robust,
 )
 from core.paths import get_temp_dir
+from core.speaker_diarizer import SessionSpeakerTracker, split_chunk_by_speaker_turns
 from core.transcriber import normalize_phonetic_variants
 from database import db
 
@@ -95,9 +96,10 @@ class LiveAudioChunker:
         wav_path: str,
         sample_rate: int = LIVE_SAMPLE_RATE,
         speech_rms_threshold: float = 0.008,
-        min_chunk_s: float = 1.8,
-        pause_commit_s: float = 0.85,
-        max_chunk_s: float = 7.5,
+        min_chunk_s: float = 2.0,
+        pause_commit_s: float = 1.05,
+        soft_max_chunk_s: float = 8.5,
+        max_chunk_s: float = 13.5,
         preroll_s: float = 0.30,
     ):
         self.wav_path = wav_path
@@ -105,7 +107,8 @@ class LiveAudioChunker:
         self.speech_rms_threshold = float(speech_rms_threshold)
         self.min_chunk_s = float(min_chunk_s)
         self.pause_commit_s = float(pause_commit_s)
-        self.max_chunk_s = float(max_chunk_s)
+        self.max_chunk_s = max(float(min_chunk_s) + 1.0, float(max_chunk_s))
+        self.soft_max_chunk_s = min(float(soft_max_chunk_s), self.max_chunk_s * 0.72)
         self.preroll_samples = max(0, int(round(float(preroll_s) * self.sample_rate)))
 
         parent_dir = os.path.dirname(os.path.abspath(wav_path))
@@ -121,11 +124,13 @@ class LiveAudioChunker:
         self._in_speech: bool = False
         self._chunk_start_sample: int = 0
         self._active_parts: List[np.ndarray] = []
+        self._active_rms: List[float] = []
         self._active_samples: int = 0
         self._silence_samples: int = 0
         self._preroll_buf: Deque[np.ndarray] = collections.deque()
         self._preroll_len: int = 0
         self._subframe_samples: int = max(320, int(round(0.10 * self.sample_rate)))
+        self.last_commit_reasons: List[bool] = []
 
     @property
     def elapsed_ms(self) -> int:
@@ -159,6 +164,7 @@ class LiveAudioChunker:
         if not self._active_parts or self._active_samples <= 0:
             self._in_speech = False
             self._active_parts.clear()
+            self._active_rms.clear()
             self._active_samples = 0
             self._silence_samples = 0
             return None
@@ -168,15 +174,51 @@ class LiveAudioChunker:
         end_ms = max(start_ms + 100, int(round(end_sample * 1000.0 / float(self.sample_rate))))
         self._in_speech = False
         self._active_parts = []
+        self._active_rms = []
         self._active_samples = 0
         self._silence_samples = 0
         return (start_ms, end_ms, audio)
+
+    def _pop_at_lowest_energy_boundary(self) -> Optional[Tuple[int, int, np.ndarray]]:
+        """
+        Taglia il chunk sul subframe con energia RMS minima nell'ultimo secondo di parlato,
+        mantenendo la coda successiva nel buffer attivo per evitare parole mozzate.
+        """
+        n_parts = len(self._active_parts)
+        if n_parts < 6 or len(self._active_rms) != n_parts:
+            return self._pop_active_chunk()
+
+        lookback = min(12, n_parts - 4)
+        start_scan = n_parts - lookback
+        best_idx = min(range(start_scan, n_parts), key=lambda idx: self._active_rms[idx])
+        split_idx = best_idx + 1
+        if split_idx >= n_parts:
+            return self._pop_active_chunk()
+
+        head_parts = self._active_parts[:split_idx]
+        tail_parts = self._active_parts[split_idx:]
+        tail_rms = self._active_rms[split_idx:]
+
+        head_audio = np.concatenate(head_parts).astype(np.float32, copy=False)
+        head_len = int(head_audio.size)
+        start_ms = int(round(self._chunk_start_sample * 1000.0 / float(self.sample_rate)))
+        end_sample = self._chunk_start_sample + head_len
+        end_ms = max(start_ms + 100, int(round(end_sample * 1000.0 / float(self.sample_rate))))
+
+        self._chunk_start_sample = end_sample
+        self._active_parts = tail_parts
+        self._active_rms = tail_rms
+        self._active_samples = sum(int(p.size) for p in tail_parts)
+        self._silence_samples = 0
+        self._in_speech = self._active_samples > 0
+        return (start_ms, end_ms, head_audio)
 
     def feed(
         self,
         samples_16k: np.ndarray,
         paused: bool = False,
     ) -> Tuple[List[Tuple[int, int, np.ndarray]], float, int]:
+        self.last_commit_reasons = []
         if paused or self._closed:
             return [], 0.0, self.elapsed_ms
 
@@ -209,7 +251,12 @@ class LiveAudioChunker:
                 if is_speech:
                     pre = self._consume_preroll()
                     self._chunk_start_sample = max(0, cur_sample - int(pre.size))
-                    self._active_parts = ([pre, sub] if pre.size > 0 else [sub])
+                    if pre.size > 0:
+                        self._active_parts = [pre, sub]
+                        self._active_rms = [float(np.sqrt(np.mean(pre * pre))), sub_rms]
+                    else:
+                        self._active_parts = [sub]
+                        self._active_rms = [sub_rms]
                     self._active_samples = int(pre.size) + sub_len
                     self._silence_samples = 0
                     self._in_speech = True
@@ -217,6 +264,7 @@ class LiveAudioChunker:
                     self._append_preroll(sub)
             else:
                 self._active_parts.append(sub)
+                self._active_rms.append(sub_rms)
                 self._active_samples += sub_len
                 if is_speech:
                     self._silence_samples = 0
@@ -225,16 +273,26 @@ class LiveAudioChunker:
 
                 active_s = self._active_samples / float(self.sample_rate)
                 silence_s = self._silence_samples / float(self.sample_rate)
-                if (silence_s >= self.pause_commit_s and active_s >= self.min_chunk_s) or (
-                    active_s >= self.max_chunk_s
-                ):
+                if silence_s >= self.pause_commit_s and active_s >= self.min_chunk_s:
                     chunk = self._pop_active_chunk()
                     if chunk is not None:
                         committed.append(chunk)
+                        self.last_commit_reasons.append(True)
+                elif active_s >= self.soft_max_chunk_s and silence_s >= 0.28:
+                    chunk = self._pop_active_chunk()
+                    if chunk is not None:
+                        committed.append(chunk)
+                        self.last_commit_reasons.append(False)
+                elif active_s >= self.max_chunk_s:
+                    chunk = self._pop_at_lowest_energy_boundary()
+                    if chunk is not None:
+                        committed.append(chunk)
+                        self.last_commit_reasons.append(False)
                 elif silence_s >= self.pause_commit_s and active_s < 0.35:
                     # Rumore breve / click isolato: scarta senza trascrivere
                     self._in_speech = False
                     self._active_parts = []
+                    self._active_rms = []
                     self._active_samples = 0
                     self._silence_samples = 0
 
@@ -244,6 +302,7 @@ class LiveAudioChunker:
         if not self._in_speech or self._active_samples < int(0.35 * self.sample_rate):
             self._in_speech = False
             self._active_parts = []
+            self._active_rms = []
             self._active_samples = 0
             self._silence_samples = 0
             return None
@@ -511,6 +570,8 @@ class LiveTranscriptionSession(QObject):
     """
 
     segmentReady = pyqtSignal(int, int, str, list)       # start_ms, end_ms, text, words_list
+    segmentFormattedReady = pyqtSignal(int, int, str, bool, bool)  # start_ms, end_ms, text, continued, new_paragraph
+    segmentDiarizedReady = pyqtSignal(int, int, str, bool, bool, str)  # start_ms, end_ms, text, continued, new_paragraph, speaker_label
     levelUpdated = pyqtSignal(float, int)                # vu_level (0..1), elapsed_ms
     statusChanged = pyqtSignal(str)
     recordingStopped = pyqtSignal(str, list, int)        # wav_path, segments, total_duration_ms
@@ -548,10 +609,15 @@ class LiveTranscriptionSession(QObject):
         self._paused = False
         self._stop_requested = False
         self._capture: Any = None
-        self._job_queue: "queue.Queue[Optional[Tuple[int, int, np.ndarray]]]" = queue.Queue()
+        self._job_queue: "queue.Queue[Optional[Tuple[int, int, np.ndarray, bool]]]" = queue.Queue()
         self._worker_thread: Optional[threading.Thread] = None
         self._recorded_segments: List[Dict[str, Any]] = []
         self._tail_context: str = ""
+        self._prev_chunk_end_ms: Optional[int] = None
+        self._prev_ended_by_pause: bool = True
+        self._cur_para_chars: int = 0
+        self._diarization_enabled: bool = True
+        self._speaker_tracker = SessionSpeakerTracker()
         self._last_level_emit_ts: float = 0.0
 
     def is_running(self) -> bool:
@@ -584,6 +650,10 @@ class LiveTranscriptionSession(QObject):
         self._stop_requested = False
         self._recorded_segments = []
         self._tail_context = ""
+        self._prev_chunk_end_ms = None
+        self._prev_ended_by_pause = True
+        self._cur_para_chars = 0
+        self._speaker_tracker.reset()
 
         self._worker_thread = threading.Thread(
             target=self._transcribe_worker_loop,
@@ -600,6 +670,22 @@ class LiveTranscriptionSession(QObject):
         self._paused = bool(paused)
         self.levelUpdated.emit(0.0 if self._paused else 0.05, self._chunker.elapsed_ms)
         self.statusChanged.emit("In pausa" if self._paused else "In ascolto...")
+
+    def set_diarization_enabled(self, enabled: bool):
+        self._diarization_enabled = bool(enabled)
+
+    def rename_speaker(self, old_label: str, new_label: str) -> bool:
+        """Aggiorna in tempo reale il nome di un parlante nella sessione attiva e nei segmenti."""
+        clean_old = (old_label or "").strip()
+        clean_new = (new_label or "").strip()
+        if not clean_old or not clean_new:
+            return False
+        ok = self._speaker_tracker.rename_speaker(clean_old, clean_new)
+        with self._lock:
+            for seg in self._recorded_segments:
+                if seg.get("speaker") == clean_old:
+                    seg["speaker"] = clean_new
+        return ok
 
     def switch_source(self, new_source: str):
         if new_source not in (SOURCE_SYSTEM, SOURCE_SYSTEM_MIC, SOURCE_MIC) or new_source == self._source_mode:
@@ -635,7 +721,7 @@ class LiveTranscriptionSession(QObject):
             with self._lock:
                 rem = self._chunker.flush()
             if rem is not None:
-                self._job_queue.put(rem)
+                self._job_queue.put((*rem, True))
             self._job_queue.put(None)
 
             if self._worker_thread is not None and self._worker_thread.is_alive():
@@ -659,8 +745,10 @@ class LiveTranscriptionSession(QObject):
             return
         with self._lock:
             chunks, vu, elapsed = self._chunker.feed(samples_16k, paused=self._paused)
-        for ch in chunks:
-            self._job_queue.put(ch)
+            reasons = list(getattr(self._chunker, "last_commit_reasons", []))
+        for idx, ch in enumerate(chunks):
+            ended_by_pause = reasons[idx] if idx < len(reasons) else True
+            self._job_queue.put((*ch, bool(ended_by_pause)))
         now = time.monotonic()
         if (now - self._last_level_emit_ts) >= 0.06:
             self._last_level_emit_ts = now
@@ -671,20 +759,76 @@ class LiveTranscriptionSession(QObject):
             item = self._job_queue.get()
             if item is None:
                 break
-            start_ms, end_ms, chunk_audio = item
+            start_ms, end_ms, chunk_audio, ended_by_pause = item
             try:
                 self.statusChanged.emit("Trascrizione live...")
                 text, words = self._transcribe_chunk(chunk_audio, start_ms, end_ms)
                 if text:
-                    seg_entry = {
-                        "start": round(start_ms / 1000.0, 3),
-                        "end": round(max(end_ms, start_ms + 200) / 1000.0, 3),
-                        "text": text,
-                        "words": words,
-                    }
-                    self._recorded_segments.append(seg_entry)
-                    self._tail_context = f"{self._tail_context} {text}".strip()[-80:]
-                    self.segmentReady.emit(int(start_ms), int(end_ms), text, words)
+                    if self._diarization_enabled:
+                        turns = split_chunk_by_speaker_turns(
+                            chunk_audio,
+                            start_ms,
+                            end_ms,
+                            text,
+                            words,
+                            self._speaker_tracker,
+                            sample_rate=LIVE_SAMPLE_RATE,
+                        )
+                    else:
+                        turns = [{
+                            "start_ms": int(start_ms),
+                            "end_ms": int(end_ms),
+                            "text": text,
+                            "words": words,
+                            "speaker": "",
+                            "changed": False,
+                        }]
+
+                    for t_idx, turn in enumerate(turns):
+                        t_start = int(turn["start_ms"])
+                        t_end = int(turn["end_ms"])
+                        t_txt = str(turn["text"] or "").strip()
+                        if not t_txt:
+                            continue
+                        t_words = list(turn.get("words") or [])
+                        speaker_lbl = str(turn.get("speaker") or "")
+                        spk_changed = bool(turn.get("changed"))
+                        is_first_in_chunk = (t_idx == 0)
+
+                        gap_ms = max(0, t_start - int(self._prev_chunk_end_ms)) if self._prev_chunk_end_ms is not None else 99999
+                        prev_was_pause = self._prev_ended_by_pause if is_first_in_chunk else True
+                        continued = (
+                            (self._prev_chunk_end_ms is not None)
+                            and (not spk_changed)
+                            and ((not prev_was_pause) or gap_ms < 950)
+                        )
+                        new_paragraph = (
+                            self._prev_chunk_end_ms is None
+                            or spk_changed
+                            or gap_ms >= 1500
+                            or (prev_was_pause and self._cur_para_chars >= 260)
+                        )
+                        if new_paragraph:
+                            self._cur_para_chars = len(t_txt)
+                        else:
+                            self._cur_para_chars += len(t_txt)
+                        self._prev_chunk_end_ms = t_end
+                        self._prev_ended_by_pause = bool(ended_by_pause) if (t_idx == len(turns) - 1) else False
+
+                        seg_entry = {
+                            "start": round(t_start / 1000.0, 3),
+                            "end": round(max(t_end, t_start + 200) / 1000.0, 3),
+                            "text": t_txt,
+                            "speaker": speaker_lbl,
+                            "words": t_words,
+                        }
+                        self._recorded_segments.append(seg_entry)
+                        self._tail_context = f"{self._tail_context} {t_txt}".strip()[-120:]
+                        self.segmentReady.emit(t_start, t_end, t_txt, t_words)
+                        self.segmentFormattedReady.emit(t_start, t_end, t_txt, continued, new_paragraph)
+                        self.segmentDiarizedReady.emit(
+                            t_start, t_end, t_txt, continued, new_paragraph, speaker_lbl
+                        )
             except Exception as exc:
                 self.errorOccurred.emit(f"Errore trascrizione live: {exc}")
             finally:
@@ -754,6 +898,7 @@ class LiveTranscriptionSession(QObject):
         words_out: List[Dict[str, Any]] = []
         last_norm = ""
         rep = 0
+        seg_idx = 0
 
         for seg in segs:
             if getattr(seg, "no_speech_prob", 0.0) > 0.6:
@@ -788,6 +933,8 @@ class LiveTranscriptionSession(QObject):
                     "w": w_str,
                     "s": round(base_s + ws, 3),
                     "e": round(base_s + max(ws + 0.02, we), 3),
+                    "seg": seg_idx,
                 })
+            seg_idx += 1
 
         return " ".join(parts).strip(), words_out

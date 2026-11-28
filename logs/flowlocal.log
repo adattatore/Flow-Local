@@ -293,3 +293,199 @@
 2026-11-27 18:31:55 [INFO] FlowLocal: FlowLocal v3.3.0 avviato su Windows (11, Python 3.12.13)
 2026-11-27 18:31:58 [INFO] httpx2: HTTP Request: GET https://huggingface.co/api/models/mobiuslabsgmbh/faster-whisper-large-v3-turbo/revision/main "HTTP/1.1 307 Temporary Redirect"
 2026-11-27 18:31:58 [INFO] httpx2: HTTP Request: GET https://huggingface.co/api/models/dropbox-dash/faster-whisper-large-v3-turbo/revision/main "HTTP/1.1 200 OK"
+2026-11-27 19:05:37 [INFO] faster_whisper: Processing audio with duration 00:05.250
+2026-11-27 19:05:37 [INFO] faster_whisper: VAD filter removed 00:01.506 of audio
+2026-11-27 19:34:37 [INFO] FlowLocal: FlowLocal v3.3.0 avviato su Windows (11, Python 3.12.13)
+2026-11-27 19:34:42 [INFO] httpx2: HTTP Request: GET https://huggingface.co/api/models/mobiuslabsgmbh/faster-whisper-large-v3-turbo/revision/main "HTTP/1.1 307 Temporary Redirect"
+2026-11-27 19:34:42 [INFO] httpx2: HTTP Request: GET https://huggingface.co/api/models/dropbox-dash/faster-whisper-large-v3-turbo/revision/main "HTTP/1.1 200 OK"
+2026-11-27 19:42:23 [INFO] FlowLocal: FlowLocal v3.3.0 avviato su Windows (11, Python 3.12.13)
+2026-11-27 19:42:28 [INFO] httpx2: HTTP Request: GET https://huggingface.co/api/models/mobiuslabsgmbh/faster-whisper-large-v3-turbo/revision/main "HTTP/1.1 307 Temporary Redirect"
+2026-11-27 19:42:28 [INFO] httpx2: HTTP Request: GET https://huggingface.co/api/models/dropbox-dash/faster-whisper-large-v3-turbo/revision/main "HTTP/1.1 200 OK"
+2026-11-27 19:45:13 [INFO] faster_whisper: Processing audio with duration 00:07.850
+2026-11-27 19:45:13 [INFO] faster_whisper: VAD filter removed 00:00.450 of audio
+2026-11-27 19:45:20 [INFO] faster_whisper: Processing audio with duration 00:07.850
+2026-11-27 19:45:20 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-27 19:45:28 [INFO] faster_whisper: Processing audio with duration 00:07.850
+2026-11-27 19:45:28 [INFO] faster_whisper: VAD filter removed 00:07.042 of audio
+2026-11-27 19:45:35 [INFO] faster_whisper: Processing audio with duration 00:07.850
+2026-11-27 19:45:35 [INFO] faster_whisper: VAD filter removed 00:07.850 of audio
+2026-11-27 19:45:43 [INFO] faster_whisper: Processing audio with duration 00:07.850
+2026-11-27 19:45:43 [INFO] faster_whisper: VAD filter removed 00:07.850 of audio
+2026-11-27 19:45:50 [INFO] faster_whisper: Processing audio with duration 00:07.850
+2026-11-27 19:45:50 [INFO] faster_whisper: VAD filter removed 00:02.680 of audio
+2026-11-27 19:45:58 [INFO] faster_whisper: Processing audio with duration 00:07.850
+2026-11-27 19:45:58 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-27 19:45:58 [INFO] faster_whisper: Processing audio with duration 00:00.920
+2026-11-27 19:45:58 [INFO] faster_whisper: VAD filter removed 00:00.920 of audio
+2026-11-27 19:46:29 [INFO] faster_whisper: Processing audio with duration 00:07.850
+2026-11-27 19:46:29 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-27 19:46:36 [INFO] faster_whisper: Processing audio with duration 00:07.850
+2026-11-27 19:46:36 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-27 19:46:44 [INFO] faster_whisper: Processing audio with duration 00:07.850
+2026-11-27 19:46:44 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-27 19:46:51 [INFO] faster_whisper: Processing audio with duration 00:07.850
+2026-11-27 19:46:51 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-27 19:46:59 [INFO] faster_whisper: Processing audio with duration 00:07.850
+2026-11-27 19:46:59 [INFO] faster_whisper: VAD filter removed 00:00.144 of audio
+2026-11-27 19:47:06 [INFO] faster_whisper: Processing audio with duration 00:07.850
+2026-11-27 19:47:06 [INFO] faster_whisper: VAD filter removed 00:00.464 of audio
+2026-11-27 19:47:14 [INFO] faster_whisper: Processing audio with duration 00:07.850
+2026-11-27 19:47:14 [INFO] faster_whisper: VAD filter removed 00:00.592 of audio
+2026-11-27 19:47:15 [INFO] faster_whisper: Processing audio with duration 00:01.550
+2026-11-27 19:47:15 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-27 19:49:36 [INFO] FlowLocal: FlowLocal v3.3.0 avviato su Windows (11, Python 3.12.13)
+2026-11-27 19:49:42 [INFO] httpx2: HTTP Request: GET https://huggingface.co/api/models/mobiuslabsgmbh/faster-whisper-large-v3-turbo/revision/main "HTTP/1.1 307 Temporary Redirect"
+2026-11-27 19:49:42 [INFO] httpx2: HTTP Request: GET https://huggingface.co/api/models/dropbox-dash/faster-whisper-large-v3-turbo/revision/main "HTTP/1.1 200 OK"
+2026-11-27 19:56:44 [INFO] FlowLocal: FlowLocal v3.3.0 avviato su Windows (11, Python 3.12.13)
+2026-11-27 19:56:50 [INFO] httpx2: HTTP Request: GET https://huggingface.co/api/models/mobiuslabsgmbh/faster-whisper-large-v3-turbo/revision/main "HTTP/1.1 307 Temporary Redirect"
+2026-11-27 19:56:50 [INFO] httpx2: HTTP Request: GET https://huggingface.co/api/models/dropbox-dash/faster-whisper-large-v3-turbo/revision/main "HTTP/1.1 200 OK"
+2026-11-27 20:05:25 [INFO] FlowLocal: FlowLocal v3.3.0 avviato su Windows (11, Python 3.12.13)
+2026-11-27 20:05:31 [INFO] httpx2: HTTP Request: GET https://huggingface.co/api/models/mobiuslabsgmbh/faster-whisper-large-v3-turbo/revision/main "HTTP/1.1 307 Temporary Redirect"
+2026-11-27 20:05:31 [INFO] httpx2: HTTP Request: GET https://huggingface.co/api/models/dropbox-dash/faster-whisper-large-v3-turbo/revision/main "HTTP/1.1 200 OK"
+2026-11-27 20:06:02 [INFO] faster_whisper: Processing audio with duration 00:11.980
+2026-11-27 20:06:02 [INFO] faster_whisper: VAD filter removed 00:00.700 of audio
+2026-11-27 20:06:16 [INFO] faster_whisper: Processing audio with duration 00:13.830
+2026-11-27 20:06:16 [INFO] faster_whisper: VAD filter removed 00:00.120 of audio
+2026-11-27 20:06:25 [INFO] faster_whisper: Processing audio with duration 00:08.850
+2026-11-27 20:06:25 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-27 20:06:38 [INFO] faster_whisper: Processing audio with duration 00:13.740
+2026-11-27 20:06:38 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-27 20:06:51 [INFO] faster_whisper: Processing audio with duration 00:13.830
+2026-11-27 20:06:51 [INFO] faster_whisper: VAD filter removed 00:00.318 of audio
+2026-11-27 20:07:16 [INFO] faster_whisper: Processing audio with duration 00:13.810
+2026-11-27 20:07:16 [INFO] faster_whisper: VAD filter removed 00:00.120 of audio
+2026-11-27 20:07:29 [INFO] faster_whisper: Processing audio with duration 00:13.790
+2026-11-27 20:07:29 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-27 20:07:34 [INFO] faster_whisper: Processing audio with duration 00:05.090
+2026-11-27 20:07:34 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-27 20:11:33 [INFO] FlowLocal: FlowLocal v3.3.0 avviato su Windows (11, Python 3.12.13)
+2026-11-27 20:11:38 [INFO] httpx2: HTTP Request: GET https://huggingface.co/api/models/mobiuslabsgmbh/faster-whisper-large-v3-turbo/revision/main "HTTP/1.1 307 Temporary Redirect"
+2026-11-27 20:11:39 [INFO] httpx2: HTTP Request: GET https://huggingface.co/api/models/dropbox-dash/faster-whisper-large-v3-turbo/revision/main "HTTP/1.1 200 OK"
+2026-11-27 20:12:05 [INFO] faster_whisper: Processing audio with duration 00:13.790
+2026-11-27 20:12:05 [INFO] faster_whisper: VAD filter removed 00:00.120 of audio
+2026-11-27 20:12:18 [INFO] faster_whisper: Processing audio with duration 00:13.800
+2026-11-27 20:12:18 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-27 20:12:22 [INFO] faster_whisper: Processing audio with duration 00:04.020
+2026-11-27 20:12:22 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-27 20:20:37 [INFO] FlowLocal: FlowLocal v3.3.0 avviato su Windows (11, Python 3.12.13)
+2026-11-27 20:20:42 [INFO] httpx2: HTTP Request: GET https://huggingface.co/api/models/mobiuslabsgmbh/faster-whisper-large-v3-turbo/revision/main "HTTP/1.1 307 Temporary Redirect"
+2026-11-27 20:20:42 [INFO] httpx2: HTTP Request: GET https://huggingface.co/api/models/dropbox-dash/faster-whisper-large-v3-turbo/revision/main "HTTP/1.1 200 OK"
+2026-11-27 20:21:05 [INFO] faster_whisper: Processing audio with duration 00:13.810
+2026-11-27 20:21:05 [INFO] faster_whisper: VAD filter removed 00:00.120 of audio
+2026-11-27 20:21:19 [INFO] faster_whisper: Processing audio with duration 00:13.790
+2026-11-27 20:21:19 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-27 20:21:32 [INFO] faster_whisper: Processing audio with duration 00:13.850
+2026-11-27 20:21:32 [INFO] faster_whisper: VAD filter removed 00:00.144 of audio
+2026-11-27 20:21:46 [INFO] faster_whisper: Processing audio with duration 00:13.770
+2026-11-27 20:21:46 [INFO] faster_whisper: VAD filter removed 00:00.928 of audio
+2026-11-27 20:21:56 [INFO] faster_whisper: Processing audio with duration 00:10.800
+2026-11-27 20:21:56 [INFO] faster_whisper: VAD filter removed 00:00.616 of audio
+2026-11-27 20:22:03 [INFO] faster_whisper: Processing audio with duration 00:07.680
+2026-11-27 20:22:03 [INFO] faster_whisper: VAD filter removed 00:01.528 of audio
+2026-11-27 20:22:11 [INFO] faster_whisper: Processing audio with duration 00:07.970
+2026-11-27 20:22:11 [INFO] faster_whisper: VAD filter removed 00:00.120 of audio
+2026-11-27 20:26:56 [INFO] FlowLocal: FlowLocal v3.3.0 avviato su Windows (11, Python 3.12.13)
+2026-11-27 20:27:01 [INFO] httpx2: HTTP Request: GET https://huggingface.co/api/models/mobiuslabsgmbh/faster-whisper-large-v3-turbo/revision/main "HTTP/1.1 307 Temporary Redirect"
+2026-11-27 20:27:01 [INFO] httpx2: HTTP Request: GET https://huggingface.co/api/models/dropbox-dash/faster-whisper-large-v3-turbo/revision/main "HTTP/1.1 200 OK"
+2026-11-28 12:03:37 [INFO] FlowLocal: FlowLocal v3.3.0 avviato su Windows (11, Python 3.12.13)
+2026-11-28 12:03:43 [INFO] httpx2: HTTP Request: GET https://huggingface.co/api/models/mobiuslabsgmbh/faster-whisper-large-v3-turbo/revision/main "HTTP/1.1 307 Temporary Redirect"
+2026-11-28 12:03:43 [INFO] httpx2: HTTP Request: GET https://huggingface.co/api/models/dropbox-dash/faster-whisper-large-v3-turbo/revision/main "HTTP/1.1 200 OK"
+2026-11-28 12:04:46 [INFO] faster_whisper: Processing audio with duration 00:13.790
+2026-11-28 12:04:47 [INFO] faster_whisper: VAD filter removed 00:00.120 of audio
+2026-11-28 12:05:00 [INFO] faster_whisper: Processing audio with duration 00:13.800
+2026-11-28 12:05:00 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-28 12:05:13 [INFO] faster_whisper: Processing audio with duration 00:13.790
+2026-11-28 12:05:13 [INFO] faster_whisper: VAD filter removed 00:00.176 of audio
+2026-11-28 12:05:27 [INFO] faster_whisper: Processing audio with duration 00:13.830
+2026-11-28 12:05:27 [INFO] faster_whisper: VAD filter removed 00:00.928 of audio
+2026-11-28 12:05:31 [INFO] faster_whisper: Processing audio with duration 00:04.850
+2026-11-28 12:05:31 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-28 12:21:15 [INFO] FlowLocal: FlowLocal v3.3.0 avviato su Windows (11, Python 3.12.13)
+2026-11-28 12:21:25 [INFO] httpx2: HTTP Request: GET https://huggingface.co/api/models/mobiuslabsgmbh/faster-whisper-large-v3-turbo/revision/main "HTTP/1.1 307 Temporary Redirect"
+2026-11-28 12:21:26 [INFO] httpx2: HTTP Request: GET https://huggingface.co/api/models/dropbox-dash/faster-whisper-large-v3-turbo/revision/main "HTTP/1.1 200 OK"
+2026-11-28 12:21:57 [INFO] faster_whisper: Processing audio with duration 00:13.770
+2026-11-28 12:21:57 [INFO] faster_whisper: VAD filter removed 00:00.152 of audio
+2026-11-28 12:22:10 [INFO] faster_whisper: Processing audio with duration 00:13.740
+2026-11-28 12:22:10 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-28 12:22:24 [INFO] faster_whisper: Processing audio with duration 00:13.800
+2026-11-28 12:22:24 [INFO] faster_whisper: VAD filter removed 00:00.144 of audio
+2026-11-28 12:22:37 [INFO] faster_whisper: Processing audio with duration 00:13.760
+2026-11-28 12:22:37 [INFO] faster_whisper: VAD filter removed 00:01.088 of audio
+2026-11-28 12:22:47 [INFO] faster_whisper: Processing audio with duration 00:10.340
+2026-11-28 12:22:47 [INFO] faster_whisper: VAD filter removed 00:00.604 of audio
+2026-11-28 12:22:55 [INFO] faster_whisper: Processing audio with duration 00:07.680
+2026-11-28 12:22:55 [INFO] faster_whisper: VAD filter removed 00:01.528 of audio
+2026-11-28 12:23:08 [INFO] faster_whisper: Processing audio with duration 00:13.830
+2026-11-28 12:23:08 [INFO] faster_whisper: VAD filter removed 00:00.120 of audio
+2026-11-28 12:23:17 [INFO] faster_whisper: Processing audio with duration 00:08.850
+2026-11-28 12:23:17 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-28 12:23:30 [INFO] faster_whisper: Processing audio with duration 00:13.740
+2026-11-28 12:23:30 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-28 12:23:44 [INFO] faster_whisper: Processing audio with duration 00:13.850
+2026-11-28 12:23:44 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-28 12:23:57 [INFO] faster_whisper: Processing audio with duration 00:13.820
+2026-11-28 12:23:57 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-28 12:24:11 [INFO] faster_whisper: Processing audio with duration 00:13.830
+2026-11-28 12:24:11 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-28 12:24:24 [INFO] faster_whisper: Processing audio with duration 00:13.740
+2026-11-28 12:24:24 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-28 12:24:37 [INFO] faster_whisper: Processing audio with duration 00:13.850
+2026-11-28 12:24:37 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-28 12:24:46 [INFO] faster_whisper: Processing audio with duration 00:09.280
+2026-11-28 12:24:46 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-28 12:24:55 [INFO] faster_whisper: Processing audio with duration 00:08.850
+2026-11-28 12:24:55 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-28 12:25:08 [INFO] faster_whisper: Processing audio with duration 00:13.850
+2026-11-28 12:25:08 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-28 12:25:22 [INFO] faster_whisper: Processing audio with duration 00:13.790
+2026-11-28 12:25:22 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-28 12:25:35 [INFO] faster_whisper: Processing audio with duration 00:13.790
+2026-11-28 12:25:35 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-28 12:25:49 [INFO] faster_whisper: Processing audio with duration 00:13.740
+2026-11-28 12:25:49 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-28 12:26:02 [INFO] faster_whisper: Processing audio with duration 00:13.760
+2026-11-28 12:26:02 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-28 12:26:12 [INFO] faster_whisper: Processing audio with duration 00:10.390
+2026-11-28 12:26:12 [INFO] faster_whisper: VAD filter removed 00:00.366 of audio
+2026-11-28 12:26:25 [INFO] faster_whisper: Processing audio with duration 00:13.580
+2026-11-28 12:26:25 [INFO] faster_whisper: VAD filter removed 00:00.796 of audio
+2026-11-28 12:26:39 [INFO] faster_whisper: Processing audio with duration 00:13.820
+2026-11-28 12:26:39 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-28 12:26:49 [INFO] faster_whisper: Processing audio with duration 00:10.620
+2026-11-28 12:26:49 [INFO] faster_whisper: VAD filter removed 00:00.372 of audio
+2026-11-28 12:26:54 [INFO] faster_whisper: Processing audio with duration 00:05.100
+2026-11-28 12:26:54 [INFO] faster_whisper: VAD filter removed 00:01.188 of audio
+2026-11-28 12:27:04 [INFO] faster_whisper: Processing audio with duration 00:10.820
+2026-11-28 12:27:04 [INFO] faster_whisper: VAD filter removed 00:00.964 of audio
+2026-11-28 12:27:18 [INFO] faster_whisper: Processing audio with duration 00:13.790
+2026-11-28 12:27:18 [INFO] faster_whisper: VAD filter removed 00:00.854 of audio
+2026-11-28 12:27:31 [INFO] faster_whisper: Processing audio with duration 00:13.830
+2026-11-28 12:27:31 [INFO] faster_whisper: VAD filter removed 00:00.504 of audio
+2026-11-28 12:27:40 [INFO] faster_whisper: Processing audio with duration 00:08.850
+2026-11-28 12:27:40 [INFO] faster_whisper: VAD filter removed 00:00.426 of audio
+2026-11-28 12:27:46 [INFO] faster_whisper: Processing audio with duration 00:06.700
+2026-11-28 12:27:46 [INFO] faster_whisper: VAD filter removed 00:01.876 of audio
+2026-11-28 12:28:00 [INFO] faster_whisper: Processing audio with duration 00:13.760
+2026-11-28 12:28:00 [INFO] faster_whisper: VAD filter removed 00:00.120 of audio
+2026-11-28 12:28:12 [INFO] faster_whisper: Processing audio with duration 00:12.450
+2026-11-28 12:28:12 [INFO] faster_whisper: VAD filter removed 00:00.378 of audio
+2026-11-28 12:28:24 [INFO] faster_whisper: Processing audio with duration 00:12.310
+2026-11-28 12:28:24 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-28 12:28:32 [INFO] faster_whisper: Processing audio with duration 00:08.850
+2026-11-28 12:28:32 [INFO] faster_whisper: VAD filter removed 00:00.522 of audio
+2026-11-28 12:28:46 [INFO] faster_whisper: Processing audio with duration 00:13.850
+2026-11-28 12:28:46 [INFO] faster_whisper: VAD filter removed 00:00.176 of audio
+2026-11-28 12:28:59 [INFO] faster_whisper: Processing audio with duration 00:13.770
+2026-11-28 12:28:59 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-28 12:29:09 [INFO] faster_whisper: Processing audio with duration 00:10.500
+2026-11-28 12:29:09 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-28 12:29:18 [INFO] faster_whisper: Processing audio with duration 00:09.220
+2026-11-28 12:29:18 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-28 12:29:29 [INFO] faster_whisper: Processing audio with duration 00:10.850
+2026-11-28 12:29:29 [INFO] faster_whisper: VAD filter removed 00:00.378 of audio
+2026-11-28 12:29:42 [INFO] faster_whisper: Processing audio with duration 00:13.340
+2026-11-28 12:29:42 [INFO] faster_whisper: VAD filter removed 00:00.516 of audio
+2026-11-28 12:29:49 [INFO] faster_whisper: Processing audio with duration 00:07.190
+2026-11-28 12:29:49 [INFO] faster_whisper: VAD filter removed 00:00.000 of audio
+2026-11-28 12:30:44 [INFO] faster_whisper: Processing audio with duration 00:02.550
+2026-11-28 12:30:44 [INFO] faster_whisper: VAD filter removed 00:02.550 of audio

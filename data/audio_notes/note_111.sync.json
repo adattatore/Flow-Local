@@ -1,0 +1,930 @@
+{
+  "audio_path": "data/audio_notes/note_111.wav",
+  "segments": [
+    {
+      "end": 13.84,
+      "speaker": "Parlante 1",
+      "start": 2.21,
+      "text": "Sì, lo segniamo sulle liste di cose da fare. Invisibile. Ma senza ulteriori indugi, chiamiamo qua sul palco Valentina e Marco di Kirch.",
+      "words": [
+        {
+          "e": 2.89,
+          "s": 2.43,
+          "w": "Sì,"
+        },
+        {
+          "e": 3.17,
+          "s": 3.07,
+          "w": "lo"
+        },
+        {
+          "e": 3.73,
+          "s": 3.17,
+          "w": "segniamo"
+        },
+        {
+          "e": 4.07,
+          "s": 3.73,
+          "w": "sulle"
+        },
+        {
+          "e": 4.55,
+          "s": 4.07,
+          "w": "liste"
+        },
+        {
+          "e": 4.63,
+          "s": 4.55,
+          "w": "di"
+        },
+        {
+          "e": 4.77,
+          "s": 4.63,
+          "w": "cose"
+        },
+        {
+          "e": 4.89,
+          "s": 4.77,
+          "w": "da"
+        },
+        {
+          "e": 5.13,
+          "s": 4.89,
+          "w": "fare."
+        },
+        {
+          "e": 6.15,
+          "s": 5.51,
+          "w": "Invisibile."
+        },
+        {
+          "e": 7.45,
+          "s": 6.79,
+          "w": "Ma"
+        },
+        {
+          "e": 8.05,
+          "s": 7.45,
+          "w": "senza"
+        },
+        {
+          "e": 8.55,
+          "s": 8.05,
+          "w": "ulteriori"
+        },
+        {
+          "e": 8.87,
+          "s": 8.55,
+          "w": "indugi,"
+        },
+        {
+          "e": 9.37,
+          "s": 9.03,
+          "w": "chiamiamo"
+        },
+        {
+          "e": 9.55,
+          "s": 9.37,
+          "w": "qua"
+        },
+        {
+          "e": 9.79,
+          "s": 9.55,
+          "w": "sul"
+        },
+        {
+          "e": 10.33,
+          "s": 9.79,
+          "w": "palco"
+        },
+        {
+          "e": 11.09,
+          "s": 10.33,
+          "w": "Valentina"
+        },
+        {
+          "e": 11.37,
+          "s": 11.09,
+          "w": "e"
+        },
+        {
+          "e": 11.93,
+          "s": 11.37,
+          "w": "Marco"
+        },
+        {
+          "e": 12.23,
+          "s": 11.93,
+          "w": "di"
+        },
+        {
+          "e": 12.97,
+          "s": 12.23,
+          "w": "Kirch."
+        }
+      ]
+    },
+    {
+      "end": 28.33,
+      "speaker": "Parlante 1",
+      "start": 14.85,
+      "text": "Buongiorno, Kirch è la piattaforma per commissionare prodotti creativi realizzati su richiesta. Oggi funziona così, tu scrolli social network, vedi quale artista potrebbe piacerti, mandi la tua richiesta e l'artista realizza la commissione per te. Ma c'è un problema.",
+      "words": [
+        {
+          "e": 15.67,
+          "s": 14.97,
+          "w": "Buongiorno,"
+        },
+        {
+          "e": 16.45,
+          "s": 16.11,
+          "w": "Kirch"
+        },
+        {
+          "e": 16.65,
+          "s": 16.45,
+          "w": "è"
+        },
+        {
+          "e": 16.75,
+          "s": 16.65,
+          "w": "la"
+        },
+        {
+          "e": 17.25,
+          "s": 16.75,
+          "w": "piattaforma"
+        },
+        {
+          "e": 17.37,
+          "s": 17.25,
+          "w": "per"
+        },
+        {
+          "e": 17.95,
+          "s": 17.37,
+          "w": "commissionare"
+        },
+        {
+          "e": 18.45,
+          "s": 17.95,
+          "w": "prodotti"
+        },
+        {
+          "e": 18.83,
+          "s": 18.45,
+          "w": "creativi"
+        },
+        {
+          "e": 19.35,
+          "s": 18.83,
+          "w": "realizzati"
+        },
+        {
+          "e": 19.53,
+          "s": 19.35,
+          "w": "su"
+        },
+        {
+          "e": 20.03,
+          "s": 19.53,
+          "w": "richiesta."
+        },
+        {
+          "e": 20.35,
+          "s": 20.25,
+          "w": "Oggi"
+        },
+        {
+          "e": 20.71,
+          "s": 20.35,
+          "w": "funziona"
+        },
+        {
+          "e": 20.95,
+          "s": 20.71,
+          "w": "così,"
+        },
+        {
+          "e": 21.15,
+          "s": 21.07,
+          "w": "tu"
+        },
+        {
+          "e": 21.51,
+          "s": 21.15,
+          "w": "scrolli"
+        },
+        {
+          "e": 21.71,
+          "s": 21.51,
+          "w": "social"
+        },
+        {
+          "e": 22.19,
+          "s": 21.71,
+          "w": "network,"
+        },
+        {
+          "e": 22.51,
+          "s": 22.27,
+          "w": "vedi"
+        },
+        {
+          "e": 22.71,
+          "s": 22.51,
+          "w": "quale"
+        },
+        {
+          "e": 23.01,
+          "s": 22.71,
+          "w": "artista"
+        },
+        {
+          "e": 23.31,
+          "s": 23.01,
+          "w": "potrebbe"
+        },
+        {
+          "e": 23.89,
+          "s": 23.31,
+          "w": "piacerti,"
+        },
+        {
+          "e": 24.27,
+          "s": 23.99,
+          "w": "mandi"
+        },
+        {
+          "e": 24.35,
+          "s": 24.27,
+          "w": "la"
+        },
+        {
+          "e": 24.43,
+          "s": 24.35,
+          "w": "tua"
+        },
+        {
+          "e": 24.95,
+          "s": 24.43,
+          "w": "richiesta"
+        },
+        {
+          "e": 25.15,
+          "s": 24.95,
+          "w": "e"
+        },
+        {
+          "e": 25.23,
+          "s": 25.15,
+          "w": "l"
+        },
+        {
+          "e": 25.67,
+          "s": 25.23,
+          "w": "'artista"
+        },
+        {
+          "e": 26.15,
+          "s": 25.67,
+          "w": "realizza"
+        },
+        {
+          "e": 26.27,
+          "s": 26.15,
+          "w": "la"
+        },
+        {
+          "e": 26.85,
+          "s": 26.27,
+          "w": "commissione"
+        },
+        {
+          "e": 27.05,
+          "s": 26.85,
+          "w": "per"
+        },
+        {
+          "e": 27.19,
+          "s": 27.05,
+          "w": "te."
+        },
+        {
+          "e": 27.39,
+          "s": 27.29,
+          "w": "Ma"
+        },
+        {
+          "e": 27.49,
+          "s": 27.39,
+          "w": "c"
+        },
+        {
+          "e": 27.53,
+          "s": 27.49,
+          "w": "'è"
+        },
+        {
+          "e": 27.61,
+          "s": 27.53,
+          "w": "un"
+        },
+        {
+          "e": 28.01,
+          "s": 27.61,
+          "w": "problema."
+        }
+      ]
+    },
+    {
+      "end": 36.83,
+      "speaker": "Parlante 1",
+      "start": 28.33,
+      "text": "Al di là della mancanza di tutele sui pagamenti, è sempre più difficile riconoscere che cosa è realizzata da un'intelligenza artificiale e cosa è realizzata da un'artista umano.",
+      "words": [
+        {
+          "e": 28.47,
+          "s": 28.33,
+          "w": "Al"
+        },
+        {
+          "e": 28.57,
+          "s": 28.47,
+          "w": "di"
+        },
+        {
+          "e": 28.67,
+          "s": 28.57,
+          "w": "là"
+        },
+        {
+          "e": 28.87,
+          "s": 28.67,
+          "w": "della"
+        },
+        {
+          "e": 29.35,
+          "s": 28.87,
+          "w": "mancanza"
+        },
+        {
+          "e": 29.45,
+          "s": 29.35,
+          "w": "di"
+        },
+        {
+          "e": 29.75,
+          "s": 29.45,
+          "w": "tutele"
+        },
+        {
+          "e": 30.11,
+          "s": 29.75,
+          "w": "sui"
+        },
+        {
+          "e": 30.81,
+          "s": 30.11,
+          "w": "pagamenti,"
+        },
+        {
+          "e": 30.99,
+          "s": 30.95,
+          "w": "è"
+        },
+        {
+          "e": 31.21,
+          "s": 30.99,
+          "w": "sempre"
+        },
+        {
+          "e": 31.35,
+          "s": 31.21,
+          "w": "più"
+        },
+        {
+          "e": 31.77,
+          "s": 31.35,
+          "w": "difficile"
+        },
+        {
+          "e": 32.35,
+          "s": 31.77,
+          "w": "riconoscere"
+        },
+        {
+          "e": 32.49,
+          "s": 32.35,
+          "w": "che"
+        },
+        {
+          "e": 32.69,
+          "s": 32.49,
+          "w": "cosa"
+        },
+        {
+          "e": 32.77,
+          "s": 32.69,
+          "w": "è"
+        },
+        {
+          "e": 33.09,
+          "s": 32.77,
+          "w": "realizzata"
+        },
+        {
+          "e": 33.19,
+          "s": 33.09,
+          "w": "da"
+        },
+        {
+          "e": 33.27,
+          "s": 33.19,
+          "w": "un"
+        },
+        {
+          "e": 33.65,
+          "s": 33.27,
+          "w": "'intelligenza"
+        },
+        {
+          "e": 34.49,
+          "s": 33.65,
+          "w": "artificiale"
+        },
+        {
+          "e": 34.63,
+          "s": 34.49,
+          "w": "e"
+        },
+        {
+          "e": 34.83,
+          "s": 34.63,
+          "w": "cosa"
+        },
+        {
+          "e": 34.91,
+          "s": 34.83,
+          "w": "è"
+        },
+        {
+          "e": 35.27,
+          "s": 34.91,
+          "w": "realizzata"
+        },
+        {
+          "e": 35.43,
+          "s": 35.27,
+          "w": "da"
+        },
+        {
+          "e": 35.63,
+          "s": 35.43,
+          "w": "un"
+        },
+        {
+          "e": 36.07,
+          "s": 35.63,
+          "w": "'artista"
+        },
+        {
+          "e": 36.53,
+          "s": 36.07,
+          "w": "umano."
+        }
+      ]
+    },
+    {
+      "end": 50.22,
+      "speaker": "Parlante 1",
+      "start": 36.83,
+      "text": "Per questo motivo, Kierke diventa la piattaforma per aiutarti a commissionare solo artisti umani certificati. Su Kierke trovi tutto quello che puoi immaginare perché viene realizzato custom a partire dal tuo brief, viene realizzato da artisti certificati e il pagamento ha...",
+      "words": [
+        {
+          "e": 36.93,
+          "s": 36.83,
+          "w": "Per"
+        },
+        {
+          "e": 37.15,
+          "s": 36.93,
+          "w": "questo"
+        },
+        {
+          "e": 37.57,
+          "s": 37.15,
+          "w": "motivo,"
+        },
+        {
+          "e": 38.15,
+          "s": 37.77,
+          "w": "Kierke"
+        },
+        {
+          "e": 38.65,
+          "s": 38.15,
+          "w": "diventa"
+        },
+        {
+          "e": 38.75,
+          "s": 38.65,
+          "w": "la"
+        },
+        {
+          "e": 39.31,
+          "s": 38.75,
+          "w": "piattaforma"
+        },
+        {
+          "e": 39.41,
+          "s": 39.31,
+          "w": "per"
+        },
+        {
+          "e": 39.93,
+          "s": 39.41,
+          "w": "aiutarti"
+        },
+        {
+          "e": 40.01,
+          "s": 39.93,
+          "w": "a"
+        },
+        {
+          "e": 40.57,
+          "s": 40.01,
+          "w": "commissionare"
+        },
+        {
+          "e": 40.87,
+          "s": 40.57,
+          "w": "solo"
+        },
+        {
+          "e": 41.43,
+          "s": 40.87,
+          "w": "artisti"
+        },
+        {
+          "e": 41.83,
+          "s": 41.43,
+          "w": "umani"
+        },
+        {
+          "e": 42.65,
+          "s": 41.83,
+          "w": "certificati."
+        },
+        {
+          "e": 42.85,
+          "s": 42.81,
+          "w": "Su"
+        },
+        {
+          "e": 43.15,
+          "s": 42.85,
+          "w": "Kierke"
+        },
+        {
+          "e": 43.47,
+          "s": 43.15,
+          "w": "trovi"
+        },
+        {
+          "e": 43.79,
+          "s": 43.47,
+          "w": "tutto"
+        },
+        {
+          "e": 44.03,
+          "s": 43.79,
+          "w": "quello"
+        },
+        {
+          "e": 44.11,
+          "s": 44.03,
+          "w": "che"
+        },
+        {
+          "e": 44.29,
+          "s": 44.11,
+          "w": "puoi"
+        },
+        {
+          "e": 44.83,
+          "s": 44.29,
+          "w": "immaginare"
+        },
+        {
+          "e": 45.03,
+          "s": 44.83,
+          "w": "perché"
+        },
+        {
+          "e": 45.25,
+          "s": 45.03,
+          "w": "viene"
+        },
+        {
+          "e": 45.77,
+          "s": 45.25,
+          "w": "realizzato"
+        },
+        {
+          "e": 46.21,
+          "s": 45.77,
+          "w": "custom"
+        },
+        {
+          "e": 46.41,
+          "s": 46.21,
+          "w": "a"
+        },
+        {
+          "e": 46.73,
+          "s": 46.41,
+          "w": "partire"
+        },
+        {
+          "e": 46.89,
+          "s": 46.73,
+          "w": "dal"
+        },
+        {
+          "e": 47.03,
+          "s": 46.89,
+          "w": "tuo"
+        },
+        {
+          "e": 47.35,
+          "s": 47.03,
+          "w": "brief,"
+        },
+        {
+          "e": 47.73,
+          "s": 47.61,
+          "w": "viene"
+        },
+        {
+          "e": 48.19,
+          "s": 47.73,
+          "w": "realizzato"
+        },
+        {
+          "e": 48.31,
+          "s": 48.19,
+          "w": "da"
+        },
+        {
+          "e": 48.73,
+          "s": 48.31,
+          "w": "artisti"
+        },
+        {
+          "e": 49.39,
+          "s": 48.73,
+          "w": "certificati"
+        },
+        {
+          "e": 49.57,
+          "s": 49.39,
+          "w": "e"
+        },
+        {
+          "e": 49.63,
+          "s": 49.57,
+          "w": "il"
+        },
+        {
+          "e": 50.11,
+          "s": 49.63,
+          "w": "pagamento"
+        },
+        {
+          "e": 50.55,
+          "s": 50.11,
+          "w": "ha..."
+        }
+      ]
+    },
+    {
+      "end": 63.7,
+      "speaker": "Parlante 1",
+      "start": 50.22,
+      "text": "avviene in sicurezza. Abbiamo un sistema di scroll, rimane congelato fino alla consegna dell'opera. Funziona che tu scrolli il marketplace, scrolli il social network, mandi la tua idea tramite form e ricevi la tua opera, a casa, se fisica o digitalmente.",
+      "words": [
+        {
+          "e": 50.58,
+          "s": 50.22,
+          "w": "avviene"
+        },
+        {
+          "e": 50.8,
+          "s": 50.58,
+          "w": "in"
+        },
+        {
+          "e": 51.34,
+          "s": 50.8,
+          "w": "sicurezza."
+        },
+        {
+          "e": 51.76,
+          "s": 51.46,
+          "w": "Abbiamo"
+        },
+        {
+          "e": 51.88,
+          "s": 51.76,
+          "w": "un"
+        },
+        {
+          "e": 52.12,
+          "s": 51.88,
+          "w": "sistema"
+        },
+        {
+          "e": 52.28,
+          "s": 52.12,
+          "w": "di"
+        },
+        {
+          "e": 52.56,
+          "s": 52.28,
+          "w": "scroll,"
+        },
+        {
+          "e": 52.9,
+          "s": 52.68,
+          "w": "rimane"
+        },
+        {
+          "e": 53.38,
+          "s": 52.9,
+          "w": "congelato"
+        },
+        {
+          "e": 53.56,
+          "s": 53.38,
+          "w": "fino"
+        },
+        {
+          "e": 53.7,
+          "s": 53.56,
+          "w": "alla"
+        },
+        {
+          "e": 54.08,
+          "s": 53.7,
+          "w": "consegna"
+        },
+        {
+          "e": 54.24,
+          "s": 54.08,
+          "w": "dell"
+        },
+        {
+          "e": 54.54,
+          "s": 54.24,
+          "w": "'opera."
+        },
+        {
+          "e": 54.94,
+          "s": 54.64,
+          "w": "Funziona"
+        },
+        {
+          "e": 55.1,
+          "s": 54.94,
+          "w": "che"
+        },
+        {
+          "e": 55.36,
+          "s": 55.1,
+          "w": "tu"
+        },
+        {
+          "e": 55.98,
+          "s": 55.36,
+          "w": "scrolli"
+        },
+        {
+          "e": 56.28,
+          "s": 55.98,
+          "w": "il"
+        },
+        {
+          "e": 56.88,
+          "s": 56.28,
+          "w": "marketplace,"
+        },
+        {
+          "e": 57.34,
+          "s": 57.16,
+          "w": "scrolli"
+        },
+        {
+          "e": 57.46,
+          "s": 57.34,
+          "w": "il"
+        },
+        {
+          "e": 57.66,
+          "s": 57.46,
+          "w": "social"
+        },
+        {
+          "e": 58.08,
+          "s": 57.66,
+          "w": "network,"
+        },
+        {
+          "e": 58.9,
+          "s": 58.66,
+          "w": "mandi"
+        },
+        {
+          "e": 58.98,
+          "s": 58.9,
+          "w": "la"
+        },
+        {
+          "e": 59.06,
+          "s": 58.98,
+          "w": "tua"
+        },
+        {
+          "e": 59.28,
+          "s": 59.06,
+          "w": "idea"
+        },
+        {
+          "e": 59.62,
+          "s": 59.28,
+          "w": "tramite"
+        },
+        {
+          "e": 60.02,
+          "s": 59.62,
+          "w": "form"
+        },
+        {
+          "e": 60.18,
+          "s": 60.02,
+          "w": "e"
+        },
+        {
+          "e": 60.66,
+          "s": 60.18,
+          "w": "ricevi"
+        },
+        {
+          "e": 60.9,
+          "s": 60.66,
+          "w": "la"
+        },
+        {
+          "e": 61.06,
+          "s": 60.9,
+          "w": "tua"
+        },
+        {
+          "e": 61.42,
+          "s": 61.06,
+          "w": "opera,"
+        },
+        {
+          "e": 61.82,
+          "s": 61.74,
+          "w": "a"
+        },
+        {
+          "e": 62.08,
+          "s": 61.82,
+          "w": "casa,"
+        },
+        {
+          "e": 62.24,
+          "s": 62.16,
+          "w": "se"
+        },
+        {
+          "e": 62.7,
+          "s": 62.24,
+          "w": "fisica"
+        },
+        {
+          "e": 62.86,
+          "s": 62.7,
+          "w": "o"
+        },
+        {
+          "e": 63.5,
+          "s": 62.86,
+          "w": "digitalmente."
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,545 @@
+{
+  "audio_path": "data/audio_notes/note_114.wav",
+  "segments": [
+    {
+      "end": 6.06,
+      "speaker": "Parlante 1",
+      "start": 3.74,
+      "text": "Ciao ragazzi e benvenuti da Ascensore,",
+      "words": [
+        {
+          "e": 3.98,
+          "s": 3.74,
+          "w": "Ciao"
+        },
+        {
+          "e": 4.3,
+          "s": 3.98,
+          "w": "ragazzi"
+        },
+        {
+          "e": 4.38,
+          "s": 4.3,
+          "w": "e"
+        },
+        {
+          "e": 4.84,
+          "s": 4.38,
+          "w": "benvenuti"
+        },
+        {
+          "e": 5.1,
+          "s": 4.84,
+          "w": "da"
+        },
+        {
+          "e": 6.06,
+          "s": 5.1,
+          "w": "Ascensore,"
+        }
+      ]
+    },
+    {
+      "end": 11.88,
+      "speaker": "Parlante 2",
+      "start": 6.16,
+      "text": "il format dedicato alle start -up, dove le start -up vengono, pitchano, noi le giudichiamo in maniera brutale",
+      "words": [
+        {
+          "e": 6.22,
+          "s": 6.16,
+          "w": "il"
+        },
+        {
+          "e": 6.58,
+          "s": 6.22,
+          "w": "format"
+        },
+        {
+          "e": 7.3,
+          "s": 6.58,
+          "w": "dedicato"
+        },
+        {
+          "e": 7.58,
+          "s": 7.3,
+          "w": "alle"
+        },
+        {
+          "e": 7.8,
+          "s": 7.58,
+          "w": "start"
+        },
+        {
+          "e": 8.08,
+          "s": 7.8,
+          "w": "-up,"
+        },
+        {
+          "e": 8.3,
+          "s": 8.08,
+          "w": "dove"
+        },
+        {
+          "e": 8.42,
+          "s": 8.3,
+          "w": "le"
+        },
+        {
+          "e": 8.6,
+          "s": 8.42,
+          "w": "start"
+        },
+        {
+          "e": 8.74,
+          "s": 8.6,
+          "w": "-up"
+        },
+        {
+          "e": 9.28,
+          "s": 8.74,
+          "w": "vengono,"
+        },
+        {
+          "e": 9.9,
+          "s": 9.48,
+          "w": "pitchano,"
+        },
+        {
+          "e": 10.28,
+          "s": 10.16,
+          "w": "noi"
+        },
+        {
+          "e": 10.42,
+          "s": 10.28,
+          "w": "le"
+        },
+        {
+          "e": 11.04,
+          "s": 10.42,
+          "w": "giudichiamo"
+        },
+        {
+          "e": 11.14,
+          "s": 11.04,
+          "w": "in"
+        },
+        {
+          "e": 11.34,
+          "s": 11.14,
+          "w": "maniera"
+        },
+        {
+          "e": 11.88,
+          "s": 11.34,
+          "w": "brutale"
+        }
+      ]
+    },
+    {
+      "end": 14.06,
+      "speaker": "Parlante 3",
+      "start": 11.88,
+      "text": "insieme ai nostri giudici d 'eccellenza.",
+      "words": [
+        {
+          "e": 12.14,
+          "s": 11.88,
+          "w": "insieme"
+        },
+        {
+          "e": 12.24,
+          "s": 12.14,
+          "w": "ai"
+        },
+        {
+          "e": 12.58,
+          "s": 12.24,
+          "w": "nostri"
+        },
+        {
+          "e": 13.06,
+          "s": 12.58,
+          "w": "giudici"
+        },
+        {
+          "e": 13.46,
+          "s": 13.06,
+          "w": "d"
+        },
+        {
+          "e": 14.06,
+          "s": 13.46,
+          "w": "'eccellenza."
+        }
+      ]
+    },
+    {
+      "end": 15.08,
+      "speaker": "Parlante 1",
+      "start": 14.26,
+      "text": "Oggi con noi,",
+      "words": [
+        {
+          "e": 14.58,
+          "s": 14.26,
+          "w": "Oggi"
+        },
+        {
+          "e": 14.78,
+          "s": 14.58,
+          "w": "con"
+        },
+        {
+          "e": 15.08,
+          "s": 14.78,
+          "w": "noi,"
+        }
+      ]
+    },
+    {
+      "end": 17.02,
+      "speaker": "Parlante 2",
+      "start": 15.24,
+      "text": "il sempre presente, anche per chi è amministratore,",
+      "words": [
+        {
+          "e": 15.3,
+          "s": 15.24,
+          "w": "il"
+        },
+        {
+          "e": 15.54,
+          "s": 15.3,
+          "w": "sempre"
+        },
+        {
+          "e": 15.92,
+          "s": 15.54,
+          "w": "presente,"
+        },
+        {
+          "e": 16.3,
+          "s": 16.1,
+          "w": "anche"
+        },
+        {
+          "e": 16.5,
+          "s": 16.3,
+          "w": "per"
+        },
+        {
+          "e": 16.58,
+          "s": 16.5,
+          "w": "chi"
+        },
+        {
+          "e": 16.62,
+          "s": 16.58,
+          "w": "è"
+        },
+        {
+          "e": 17.02,
+          "s": 16.62,
+          "w": "amministratore,"
+        }
+      ]
+    },
+    {
+      "end": 19.28,
+      "speaker": "Parlante 2",
+      "start": 17.06,
+      "text": "delegato di Ascensore, Tommaso Di Stefano.",
+      "words": [
+        {
+          "e": 17.4,
+          "s": 17.06,
+          "w": "delegato"
+        },
+        {
+          "e": 17.58,
+          "s": 17.4,
+          "w": "di"
+        },
+        {
+          "e": 18.22,
+          "s": 17.58,
+          "w": "Ascensore,"
+        },
+        {
+          "e": 18.66,
+          "s": 18.32,
+          "w": "Tommaso"
+        },
+        {
+          "e": 18.8,
+          "s": 18.66,
+          "w": "Di"
+        },
+        {
+          "e": 19.28,
+          "s": 18.8,
+          "w": "Stefano."
+        }
+      ]
+    },
+    {
+      "end": 22.1,
+      "speaker": "Parlante 3",
+      "start": 19.54,
+      "text": "Non che mi vogliate qui, però per contratto.",
+      "words": [
+        {
+          "e": 19.66,
+          "s": 19.54,
+          "w": "Non"
+        },
+        {
+          "e": 19.76,
+          "s": 19.66,
+          "w": "che"
+        },
+        {
+          "e": 19.88,
+          "s": 19.76,
+          "w": "mi"
+        },
+        {
+          "e": 20.16,
+          "s": 19.88,
+          "w": "vogliate"
+        },
+        {
+          "e": 20.38,
+          "s": 20.16,
+          "w": "qui,"
+        },
+        {
+          "e": 20.82,
+          "s": 20.5,
+          "w": "però"
+        },
+        {
+          "e": 21.24,
+          "s": 20.82,
+          "w": "per"
+        },
+        {
+          "e": 22.1,
+          "s": 21.24,
+          "w": "contratto."
+        }
+      ]
+    },
+    {
+      "end": 24.62,
+      "speaker": "Parlante 2",
+      "start": 22.5,
+      "text": "È comunque più bello che essere presentato come",
+      "words": [
+        {
+          "e": 22.68,
+          "s": 22.5,
+          "w": "È"
+        },
+        {
+          "e": 23.22,
+          "s": 22.68,
+          "w": "comunque"
+        },
+        {
+          "e": 23.46,
+          "s": 23.22,
+          "w": "più"
+        },
+        {
+          "e": 23.7,
+          "s": 23.46,
+          "w": "bello"
+        },
+        {
+          "e": 23.8,
+          "s": 23.7,
+          "w": "che"
+        },
+        {
+          "e": 24.0,
+          "s": 23.8,
+          "w": "essere"
+        },
+        {
+          "e": 24.34,
+          "s": 24.0,
+          "w": "presentato"
+        },
+        {
+          "e": 24.62,
+          "s": 24.34,
+          "w": "come"
+        }
+      ]
+    },
+    {
+      "end": 30.78,
+      "speaker": "Parlante 3",
+      "start": 24.62,
+      "text": "ex Revolut Tommaso Di Stefano, giusto? Giusto, giusto. Molto meglio, esatto. Pensiamo al presente. Esatto. Ormai...",
+      "words": [
+        {
+          "e": 24.98,
+          "s": 24.62,
+          "w": "ex"
+        },
+        {
+          "e": 25.66,
+          "s": 24.98,
+          "w": "Revolut"
+        },
+        {
+          "e": 26.02,
+          "s": 25.66,
+          "w": "Tommaso"
+        },
+        {
+          "e": 26.14,
+          "s": 26.02,
+          "w": "Di"
+        },
+        {
+          "e": 26.5,
+          "s": 26.14,
+          "w": "Stefano,"
+        },
+        {
+          "e": 26.88,
+          "s": 26.6,
+          "w": "giusto?"
+        },
+        {
+          "e": 27.18,
+          "s": 27.1,
+          "w": "Giusto,"
+        },
+        {
+          "e": 27.26,
+          "s": 27.18,
+          "w": "giusto."
+        },
+        {
+          "e": 27.56,
+          "s": 27.32,
+          "w": "Molto"
+        },
+        {
+          "e": 27.78,
+          "s": 27.56,
+          "w": "meglio,"
+        },
+        {
+          "e": 28.32,
+          "s": 28.0,
+          "w": "esatto."
+        },
+        {
+          "e": 28.66,
+          "s": 28.44,
+          "w": "Pensiamo"
+        },
+        {
+          "e": 28.76,
+          "s": 28.66,
+          "w": "al"
+        },
+        {
+          "e": 29.14,
+          "s": 28.76,
+          "w": "presente."
+        },
+        {
+          "e": 29.82,
+          "s": 29.34,
+          "w": "Esatto."
+        },
+        {
+          "e": 30.78,
+          "s": 30.3,
+          "w": "Ormai..."
+        }
+      ]
+    },
+    {
+      "end": 34.18,
+      "speaker": "Parlante 2",
+      "start": 30.51,
+      "text": "sarà la terza volta che vediamo qua sul palco di Ascensore Andrea Gennaro...",
+      "words": [
+        {
+          "e": 30.65,
+          "s": 30.51,
+          "w": "sarà"
+        },
+        {
+          "e": 30.77,
+          "s": 30.65,
+          "w": "la"
+        },
+        {
+          "e": 31.01,
+          "s": 30.77,
+          "w": "terza"
+        },
+        {
+          "e": 31.21,
+          "s": 31.01,
+          "w": "volta"
+        },
+        {
+          "e": 31.35,
+          "s": 31.21,
+          "w": "che"
+        },
+        {
+          "e": 31.61,
+          "s": 31.35,
+          "w": "vediamo"
+        },
+        {
+          "e": 31.83,
+          "s": 31.61,
+          "w": "qua"
+        },
+        {
+          "e": 32.29,
+          "s": 31.83,
+          "w": "sul"
+        },
+        {
+          "e": 32.73,
+          "s": 32.29,
+          "w": "palco"
+        },
+        {
+          "e": 32.83,
+          "s": 32.73,
+          "w": "di"
+        },
+        {
+          "e": 33.49,
+          "s": 32.83,
+          "w": "Ascensore"
+        },
+        {
+          "e": 33.91,
+          "s": 33.49,
+          "w": "Andrea"
+        },
+        {
+          "e": 34.51,
+          "s": 33.91,
+          "w": "Gennaro..."
+        }
+      ]
+    }
+  ]
+}

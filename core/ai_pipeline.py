@@ -1180,7 +1180,8 @@ class LLMRefiner:
             "4. Se ritieni utile aggiungere un breve riassunto, una sintesi o un chiarimento di supporto che NON è stato pronunciato testualmente, inseriscilo ESCLUSIVAMENTE in una nota espandibile dedicata nel formato:\n"
             ":::ai-note Titolo breve\nContenuto sintetico della nota.\n:::\n"
             "5. Non lasciare marcatori temporali [MM:SS] isolati nelle frasi ordinarie.\n"
-            "6. Quando incontri `[AUDIO_NON_CHIARO da MM:SS a MM:SS]` o una frase incomprensibile, trasformalo esclusivamente in **`[Audio non chiaro / testo incompleto: da MM:SS a MM:SS]`** senza inventare nulla."
+            "6. Quando incontri `[AUDIO_NON_CHIARO da MM:SS a MM:SS]` o una frase incomprensibile, trasformalo esclusivamente in **`[Audio non chiaro / testo incompleto: da MM:SS a MM:SS]`** senza inventare nulla.\n"
+            "7. Se il testo contiene etichette di cambio parlante come `**Parlante 1:**`, `**Parlante 2:**`, ecc., PRESERVALE SEMPRE esattamente all'inizio del relativo turno senza fonderle o rimuoverle."
         )
 
         user_content = f"<trascrizione_lezione>\n{clean_chunk}\n</trascrizione_lezione>"
@@ -2953,11 +2954,45 @@ class FlowLocalEngine:
                 )
                 segments = list(segments)
 
+            speaker_labels: List[str] = []
+            unique_speakers = 0
+            diar_arr = audio_input if isinstance(audio_input, np.ndarray) else None
+            if diar_arr is None and isinstance(audio_input, str) and audio_input.lower().endswith(".wav"):
+                try:
+                    with wave.open(audio_input, "rb") as wf:
+                        if wf.getnchannels() == 1 and wf.getframerate() == 16000:
+                            raw_b = wf.readframes(wf.getnframes())
+                            diar_arr = np.frombuffer(raw_b, dtype=np.int16).astype(np.float32) / 32768.0
+                except Exception:
+                    diar_arr = None
+
+            if diar_arr is not None and segments:
+                try:
+                    from core.speaker_diarizer import diarize_offline_segments
+
+                    seg_bounds = [
+                        {
+                            "start": getattr(s, "start", 0.0) or 0.0,
+                            "end": getattr(s, "end", getattr(s, "start", 0.0)) or 0.0,
+                        }
+                        for s in segments
+                    ]
+                    speaker_labels, unique_speakers = diarize_offline_segments(
+                        diar_arr, seg_bounds, sample_rate=16000
+                    )
+                    if unique_speakers >= 2:
+                        report(f"Rilevati {unique_speakers} parlanti distinti (diarizzazione acustica)...", 36)
+                except Exception as diar_exc:
+                    print(f"[FlowLocal Sbobina] Avviso diarizzazione voci: {diar_exc}")
+                    speaker_labels = []
+                    unique_speakers = 0
+
             raw_parts = []
             sync_segments: List[Dict[str, Any]] = []
             repeat_count = 0
             last_text = ""
             last_timestamp_sec = -999.0
+            last_speaker = ""
             unclear_start: Optional[float] = None
             unclear_end: Optional[float] = None
 
@@ -2970,7 +3005,7 @@ class FlowLocalEngine:
                     unclear_start = None
                     unclear_end = None
 
-            for seg in segments:
+            for idx_seg, seg in enumerate(segments):
                 check_cancelled()
                 start_sec = getattr(seg, "start", 0.0) or 0.0
                 end_sec = getattr(seg, "end", start_sec) or start_sec
@@ -2999,15 +3034,23 @@ class FlowLocalEngine:
                     last_text = norm_text
                     repeat_count = 1
 
-                # Inserisce un riferimento temporale [MM:SS] all'inizio o ogni ~30 secondi
-                insert_time_prefix = ""
-                if (start_sec - last_timestamp_sec) >= 30.0 or last_timestamp_sec < 0:
+                cur_speaker = speaker_labels[idx_seg] if idx_seg < len(speaker_labels) else ""
+                spk_changed = bool(unique_speakers >= 2 and cur_speaker and cur_speaker != last_speaker)
+
+                # Inserisce marcatore [MM:SS] e **Parlante X:** su cambio voce o ogni ~30 secondi
+                insert_prefix = ""
+                if spk_changed or (start_sec - last_timestamp_sec) >= 30.0 or last_timestamp_sec < 0:
                     m = int(start_sec) // 60
                     s = int(start_sec) % 60
-                    insert_time_prefix = f"[{m:02d}:{s:02d}] "
+                    if spk_changed:
+                        insert_prefix = f"\n[{m:02d}:{s:02d}] **{cur_speaker}:** "
+                    else:
+                        insert_prefix = f"[{m:02d}:{s:02d}] "
                     last_timestamp_sec = start_sec
+                if cur_speaker:
+                    last_speaker = cur_speaker
 
-                raw_parts.append(f"{insert_time_prefix}{text_clean}")
+                raw_parts.append(f"{insert_prefix}{text_clean}")
 
                 seg_words = []
                 for w_obj in (getattr(seg, "words", None) or []):
@@ -3021,6 +3064,7 @@ class FlowLocalEngine:
                     "start": round(float(start_sec), 3),
                     "end": round(float(end_sec), 3),
                     "text": text_clean,
+                    "speaker": cur_speaker,
                     "words": seg_words,
                 })
 

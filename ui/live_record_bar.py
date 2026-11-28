@@ -73,6 +73,9 @@ class LiveRecordBar(QFrame):
     stopRequested = pyqtSignal()
     markerRequested = pyqtSignal()
     sourceChanged = pyqtSignal(str)
+    autoScrollToggled = pyqtSignal(bool)
+    diarizationToggled = pyqtSignal(bool)
+    renameSpeakersRequested = pyqtSignal()
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -126,7 +129,40 @@ class LiveRecordBar(QFrame):
 
         self.status_lbl = QLabel("In ascolto...", self)
         self.status_lbl.setObjectName("LiveRecStatus")
+        self.status_lbl.setMinimumWidth(56)
         lay.addWidget(self.status_lbl, 1)
+
+        self.btn_diarize = QPushButton("Voci", self)
+        self.btn_diarize.setObjectName("LiveRecDiarizeBtn")
+        self.btn_diarize.setCheckable(True)
+        self.btn_diarize.setChecked(True)
+        self.btn_diarize.setFixedHeight(26)
+        self.btn_diarize.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_diarize.setToolTip(
+            "Riconosci automaticamente cambi di voce (Parlante 1, Parlante 2...) mantenendo coerenza"
+        )
+        self.btn_diarize.toggled.connect(self.diarizationToggled.emit)
+        lay.addWidget(self.btn_diarize)
+
+        self.btn_rename_speakers = QPushButton("Parlanti", self)
+        self.btn_rename_speakers.setObjectName("LiveRecMarkerBtn")
+        self.btn_rename_speakers.setFixedHeight(26)
+        self.btn_rename_speakers.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_rename_speakers.setToolTip("Rinomina i parlanti in tutta la nota e nei turni live successivi")
+        self.btn_rename_speakers.clicked.connect(self.renameSpeakersRequested.emit)
+        lay.addWidget(self.btn_rename_speakers)
+
+        self.btn_autoscroll = QPushButton("Auto-scroll", self)
+        self.btn_autoscroll.setObjectName("LiveRecAutoScrollBtn")
+        self.btn_autoscroll.setCheckable(True)
+        self.btn_autoscroll.setChecked(True)
+        self.btn_autoscroll.setFixedHeight(26)
+        self.btn_autoscroll.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_autoscroll.setToolTip(
+            "Segui automaticamente i nuovi segmenti in fondo alla nota (disattiva mentre modifichi sopra)"
+        )
+        self.btn_autoscroll.toggled.connect(self.autoScrollToggled.emit)
+        lay.addWidget(self.btn_autoscroll)
 
         self.btn_marker = QPushButton("Marcatore", self)
         self.btn_marker.setObjectName("LiveRecMarkerBtn")
@@ -176,9 +212,10 @@ class LiveRecordBar(QFrame):
             f"QLabel#LiveRecStatus {{ color: {muted}; font-size: 11px; background: transparent; }}"
             f"QComboBox#LiveRecSourceCombo {{ background-color: {btn_bg}; color: {fg}; border: 1px solid {bd}; "
             f"border-radius: 6px; padding: 2px 8px; font-size: 11px; }}"
-            f"QPushButton#LiveRecMarkerBtn, QPushButton#LiveRecPauseBtn {{ background-color: {btn_bg}; color: {fg}; "
+            f"QPushButton#LiveRecMarkerBtn, QPushButton#LiveRecPauseBtn, QPushButton#LiveRecAutoScrollBtn, QPushButton#LiveRecDiarizeBtn {{ background-color: {btn_bg}; color: {fg}; "
             f"border: 1px solid {bd}; border-radius: 6px; padding: 3px 10px; font-size: 11px; font-weight: 600; }}"
-            f"QPushButton#LiveRecMarkerBtn:hover, QPushButton#LiveRecPauseBtn:hover {{ background-color: #334155; color: #FFFFFF; }}"
+            f"QPushButton#LiveRecMarkerBtn:hover, QPushButton#LiveRecPauseBtn:hover, QPushButton#LiveRecAutoScrollBtn:hover, QPushButton#LiveRecDiarizeBtn:hover {{ background-color: #334155; color: #FFFFFF; }}"
+            f"QPushButton#LiveRecAutoScrollBtn:checked, QPushButton#LiveRecDiarizeBtn:checked {{ background-color: {accent}; color: #0F172A; border: 1px solid {accent}; font-weight: 700; }}"
             f"QPushButton#LiveRecStopBtn {{ background-color: #DC2626; color: #FFFFFF; border: 1px solid #B91C1C; "
             f"border-radius: 6px; padding: 3px 10px; font-size: 11px; font-weight: 700; }}"
             f"QPushButton#LiveRecStopBtn:hover {{ background-color: #B91C1C; }}"
@@ -216,6 +253,16 @@ class LiveRecordBar(QFrame):
         self.btn_pause.setChecked(False)
         self.btn_pause.setText("Pausa")
         self.btn_pause.blockSignals(False)
+
+        if hasattr(self, "btn_diarize"):
+            self.btn_diarize.blockSignals(True)
+            self.btn_diarize.setChecked(True)
+            self.btn_diarize.blockSignals(False)
+
+        if hasattr(self, "btn_autoscroll"):
+            self.btn_autoscroll.blockSignals(True)
+            self.btn_autoscroll.setChecked(True)
+            self.btn_autoscroll.blockSignals(False)
 
         self.source_combo.blockSignals(True)
         idx = self.source_combo.findData(source_mode)

@@ -694,6 +694,7 @@ class _RailOrbButton(QPushButton):
         self._hover_t: float = 0.0
         self._hover_target: float = 0.0
         self._drop_hover: bool = False
+        self._badge_count: int = 0
         self._icon_cache: Dict[tuple, QPixmap] = {}
 
         self._anim_timer = QTimer(self)
@@ -702,6 +703,12 @@ class _RailOrbButton(QPushButton):
 
         self.setAcceptDrops(bool(accept_drops))
         self.setStyleSheet("background: transparent; border: none;")
+
+    def set_badge_count(self, count: int):
+        new_c = max(0, int(count or 0))
+        if new_c != self._badge_count:
+            self._badge_count = new_c
+            self.update()
 
     def configure_orb(
         self,
@@ -1084,6 +1091,22 @@ class _RailOrbButton(QPushButton):
             p.setPen(txt_col)
             p.drawText(inner, Qt.AlignmentFlag.AlignCenter, txt)
 
+        # 5. Badge numerico opzionale (es. inbox note / richieste amicizia)
+        if self._badge_count > 0:
+            badge_txt = "9+" if self._badge_count > 9 else str(self._badge_count)
+            bw = 15.0 if len(badge_txt) == 1 else 19.0
+            bh = 14.0
+            bx = self.width() - bw - 0.5
+            by = 0.5
+            p.setBrush(QColor("#EF4444"))
+            p.setPen(QPen(QColor("#0B0F17" if self._is_dark else "#FFFFFF"), 1.2))
+            p.drawRoundedRect(QRectF(bx, by, bw, bh), 7.0, 7.0)
+            bf = QFont("Segoe UI", 7)
+            bf.setBold(True)
+            p.setFont(bf)
+            p.setPen(QColor("#FFFFFF"))
+            p.drawText(QRectF(bx, by - 0.5, bw, bh), Qt.AlignmentFlag.AlignCenter, badge_txt)
+
     @staticmethod
     def _extract_payload(mime) -> Optional[Dict[str, Any]]:
         if mime is None:
@@ -1145,6 +1168,7 @@ class GroupDiscordRail(QFrame):
     workspaceSelected = pyqtSignal(object)  # None (Locale) oppure group_id (int)
     graphRequested = pyqtSignal()
     flashcardsRequested = pyqtSignal()
+    socialRequested = pyqtSignal()
     joinOrCreateRequested = pyqtSignal()
     changeGroupColorRequested = pyqtSignal(int, str)
     openGroupBoardRequested = pyqtSignal(int)
@@ -1165,6 +1189,7 @@ class GroupDiscordRail(QFrame):
         self._active_group_id: Optional[int] = None
         self._graph_active: bool = False
         self._flashcards_active: bool = False
+        self._social_active: bool = False
         self._last_render_sig: Optional[tuple] = None
 
         self.setObjectName("NKGroupDiscordRail")
@@ -1255,10 +1280,34 @@ class GroupDiscordRail(QFrame):
         add_right_spacer.setStyleSheet("background: transparent;")
         add_lay.addWidget(add_right_spacer)
 
-        # Utility compatta in fondo al rail: Flashcard
+        # Utility compatte in fondo al rail: Account/Amici & Flashcard
         self._bottom_sep = QFrame(self)
         self._bottom_sep.setFixedSize(24, 1)
         root.addWidget(self._bottom_sep, 0, Qt.AlignmentFlag.AlignHCenter)
+
+        soc_row = QWidget(self)
+        soc_row.setFixedWidth(60)
+        soc_row.setStyleSheet("background: transparent;")
+        soc_lay = QHBoxLayout(soc_row)
+        soc_lay.setContentsMargins(0, 0, 2, 0)
+        soc_lay.setSpacing(2)
+        self.social_pill = _RailIndicatorPill(height=self._UTILITY_SIZE, parent=soc_row)
+        soc_lay.addWidget(self.social_pill)
+        soc_lay.addStretch(1)
+        self.social_btn = _RailOrbButton("", target_group_id=None, kind="utility", accept_drops=False, parent=soc_row)
+        self.social_btn.setObjectName("NKRailSocialBtn")
+        self.social_btn.setFixedSize(self._UTILITY_SIZE, self._UTILITY_SIZE)
+        self.social_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.social_btn.setToolTip("Account, Amici & Inbox Note")
+        self.social_btn.clicked.connect(self.socialRequested.emit)
+        self.social_btn.hoverChanged.connect(self.social_pill.set_hovered)
+        soc_lay.addWidget(self.social_btn)
+        soc_lay.addStretch(1)
+        soc_right_spacer = QWidget(soc_row)
+        soc_right_spacer.setFixedSize(5, 20)
+        soc_right_spacer.setStyleSheet("background: transparent;")
+        soc_lay.addWidget(soc_right_spacer)
+        root.addWidget(soc_row, 0, Qt.AlignmentFlag.AlignHCenter)
 
         fc_row = QWidget(self)
         fc_row.setFixedWidth(60)
@@ -1325,6 +1374,31 @@ class GroupDiscordRail(QFrame):
     def set_flashcards_active(self, active: bool):
         self._flashcards_active = bool(active)
         self._apply_flashcards_btn_style()
+        self._apply_social_btn_style()
+
+    def set_social_active(self, active: bool):
+        self._social_active = bool(active)
+        self._apply_social_btn_style()
+
+    def set_social_badge(self, count: int):
+        if hasattr(self, "social_btn"):
+            self.social_btn.set_badge_count(count)
+
+    def _apply_social_btn_style(self):
+        if not hasattr(self, "social_btn"):
+            return
+        p = self._palette
+        accent = p.get("accent") or DEFAULT_GROUP_COLOR
+        self.social_btn.configure_orb(
+            primary_hex=accent,
+            active=self._social_active,
+            is_dark=self._is_dark,
+            icon_name="users",
+            icon_size=16,
+            theme_key=self._theme_key,
+            palette=p,
+        )
+        self.social_pill.set_state(accent, active=self._social_active, hovered=self.social_pill._hovered)
 
     def _apply_flashcards_btn_style(self):
         p = self._palette
@@ -1388,6 +1462,7 @@ class GroupDiscordRail(QFrame):
             palette=p,
         )
         self._apply_flashcards_btn_style()
+        self._apply_social_btn_style()
 
     def _rebuild_items(self):
         p = self._palette
@@ -2967,6 +3042,8 @@ class EditorPane(QWidget):
         ed_lay.addWidget(self._editor_body_row, 1)
 
         self.audio_bar = AudioSyncBar(self)
+        self.audio_bar.renameSpeakersRequested.connect(self.editor_body.open_rename_speakers_dialog)
+        self.live_record_bar.renameSpeakersRequested.connect(self.editor_body.open_rename_speakers_dialog)
         self.audio_bar.hide()
         ed_lay.addWidget(self.audio_bar)
 
@@ -3204,31 +3281,58 @@ class EditorPane(QWidget):
                     self.editor_body.setTextCursor(cur)
                     self.editor_body.ensureCursorVisible()
 
-    def append_live_segment_to_tab(self, tab_id: str, start_ms: int, text: str) -> bool:
-        """Accoda un segmento live [MM:SS] sulla scheda target (attiva o in background)."""
+    def append_live_segment_to_tab(
+        self,
+        tab_id: str,
+        start_ms: int,
+        text: str,
+        *,
+        continued: bool = False,
+        new_paragraph: bool = True,
+        speaker: str = "",
+    ) -> bool:
+        """Accoda un segmento live sulla scheda target (con fusione frasi continue e cambi voce)."""
         clean_t = (text or "").strip()
         if not clean_t:
             return False
+        clean_spk = (speaker or "").strip()
+        spk_prefix = f"**{clean_spk}:** " if clean_spk else ""
+
+        def _append_to_md(cur_md: str) -> str:
+            if (not new_paragraph) and cur_md.strip():
+                from ui.scientific_editor import _stitch_live_continuation
+
+                lines = cur_md.rstrip().split("\n")
+                strip_dot, adj_next = _stitch_live_continuation(
+                    lines[-1], clean_t, forced_continuation=bool(continued)
+                )
+                if strip_dot:
+                    lines[-1] = lines[-1].rstrip()[:-1]
+                lines[-1] = f"{lines[-1].rstrip()} {adj_next}".strip()
+                return "\n".join(lines)
+            tot = max(0, int(start_ms) // 1000)
+            hh, mm, ss = tot // 3600, (tot % 3600) // 60, tot % 60
+            ts = f"{hh}:{mm:02d}:{ss:02d}" if hh > 0 else f"{mm:02d}:{ss:02d}"
+            return f"{cur_md}\n[{ts}] {spk_prefix}{clean_t}".lstrip("\n")
+
         active = self.active_tab()
         if active is not None and active.tab_id == tab_id:
             if self.editor_body.is_studio_view:
-                tot = max(0, int(start_ms) // 1000)
-                hh, mm, ss = tot // 3600, (tot % 3600) // 60, tot % 60
-                ts = f"{hh}:{mm:02d}:{ss:02d}" if hh > 0 else f"{mm:02d}:{ss:02d}"
-                cur_md = active.content_markdown or ""
-                active.content_markdown = f"{cur_md}\n[{ts}] {clean_t}".lstrip("\n")
+                active.content_markdown = _append_to_md(active.content_markdown or "")
                 active.is_dirty = True
                 return True
-            self.editor_body.append_live_transcript_segment(start_ms, clean_t)
+            self.editor_body.append_live_transcript_segment(
+                start_ms,
+                clean_t,
+                continued=continued,
+                new_paragraph=new_paragraph,
+                speaker=clean_spk,
+            )
             self._sync_sbobina_timeline_visibility()
             return True
         for t in self.tabs:
             if t.tab_id == tab_id:
-                tot = max(0, int(start_ms) // 1000)
-                hh, mm, ss = tot // 3600, (tot % 3600) // 60, tot % 60
-                ts = f"{hh}:{mm:02d}:{ss:02d}" if hh > 0 else f"{mm:02d}:{ss:02d}"
-                cur_md = t.content_markdown or ""
-                t.content_markdown = f"{cur_md}\n[{ts}] {clean_t}".lstrip("\n")
+                t.content_markdown = _append_to_md(t.content_markdown or "")
                 t.is_dirty = True
                 return True
         return False

@@ -87,7 +87,12 @@ from ui.whats_new import WhatsNewDialog, has_unread_whats_new, should_auto_show_
 from ui.onboarding_wizard import OnboardingWizardDialog, should_show_onboarding
 from core.logging_config import APP_VERSION
 from core.cloud_sync import cloud_sync
+from core.note_bundle import export_note_bundle_to_file
+from core.social_sync import social_client
 from core.whis_agent import WhisAgent, WhisStreamWorker
+from ui.side_document_pane import SideDocumentPane
+from ui.social_hub_page import SocialHubPage
+from ui.send_note_dialog import SendNoteDialog
 from core.audio_feedback import (
     audio_feedback, MODE_VOICE, MODE_SOFT_CHIME, MODE_MUTE,
     VOICE_PRESETS, DEFAULT_VOICE_KEY, TEST_PHRASE
@@ -344,6 +349,7 @@ class FlowLocalHub(QMainWindow):
     _cloudSyncDoneSignal = pyqtSignal(dict)
     _avatarLoadedSignal = pyqtSignal(bytes)
     _calendarAuthDoneSignal = pyqtSignal(bool, str)
+    _socialPollDoneSignal = pyqtSignal(dict)
 
     def __init__(self, on_device_changed: Optional[Callable] = None, engine=None):
         super().__init__()
@@ -358,6 +364,7 @@ class FlowLocalHub(QMainWindow):
         self._aiRuntimeSignal.connect(self._on_ai_runtime_changed, Qt.ConnectionType.QueuedConnection)
         self._ollamaProbeSignal.connect(self._on_ollama_probe_finished, Qt.ConnectionType.QueuedConnection)
         self._cloudSyncDoneSignal.connect(self._on_cloud_sync_done, Qt.ConnectionType.QueuedConnection)
+        self._socialPollDoneSignal.connect(self._on_social_poll_done, Qt.ConnectionType.QueuedConnection)
         self._avatarLoadedSignal.connect(self._on_avatar_loaded, Qt.ConnectionType.QueuedConnection)
         self._calendarAuthDoneSignal.connect(self._on_calendar_auth_finished, Qt.ConnectionType.QueuedConnection)
         add_runtime_engine_listener(lambda lbl: self._aiRuntimeSignal.emit(lbl))
@@ -488,6 +495,13 @@ class FlowLocalHub(QMainWindow):
         self.cloud_poll_timer.timeout.connect(self._poll_cloud_queue)
         self.cloud_poll_timer.start(10000)
         self._poll_cloud_queue()
+
+        # Polling leggero Inbox Note & Richieste Amicizia Supabase (solo se autenticato)
+        self._last_social_unread_id: Optional[str] = None
+        self.social_poll_timer = QTimer(self)
+        self.social_poll_timer.timeout.connect(self._poll_social_notifications)
+        self.social_poll_timer.start(45000)
+        QTimer.singleShot(2800, self._poll_social_notifications)
 
         # Probe asincrono non bloccante per banner onboarding su PC senza Ollama né chiave Gemini
         threading.Thread(
@@ -669,6 +683,7 @@ class FlowLocalHub(QMainWindow):
         self.nk_group_rail.workspaceSelected.connect(self._on_nk_workspace_selected)
         self.nk_group_rail.graphRequested.connect(lambda: self._on_nav_clicked(3))
         self.nk_group_rail.flashcardsRequested.connect(lambda: self._on_nav_clicked(2))
+        self.nk_group_rail.socialRequested.connect(lambda: self._on_nav_clicked(9))
         self.nk_group_rail.joinOrCreateRequested.connect(self._on_nk_join_or_create_group)
         self.nk_group_rail.changeGroupColorRequested.connect(self._on_nk_change_group_color)
         self.nk_group_rail.openGroupBoardRequested.connect(
@@ -696,6 +711,7 @@ class FlowLocalHub(QMainWindow):
                 2: 1,   # FlowNotes: Flashcard
                 3: 2,   # FlowNotes: Grafo
                 7: 10,  # FlowTime: Calendario
+                9: 15,  # Social: Account, Amici & Inbox
                 0: 20,  # FlowType: Trascrizione
                 5: 21,  # FlowType: Dizionario & Snippet
                 6: 22,  # FlowType: Stili & Prompt
@@ -712,6 +728,16 @@ class FlowLocalHub(QMainWindow):
         self.pages.addWidget(self._build_styles_page())               # Index 6: ⚙️ Stili & Prompt
         self.pages.addWidget(self._build_flowtime_page())             # Index 7: 🗓️ FlowTime
         self.pages.addWidget(QWidget())                               # Index 8: Slot legacy (reindirizzato a FlowTime Scadenze)
+        self.social_page = SocialHubPage(
+            theme_key=self._current_theme,
+            palette=self._active_palette(),
+            is_dark=self._active_is_dark(),
+            parent=self,
+        )
+        self.social_page.noteImported.connect(self._on_social_note_imported)
+        self.social_page.badgeCountChanged.connect(self._update_social_badge)
+        self.pages.addWidget(self.social_page)                        # Index 9: 👥 Account, Amici & Inbox
+        self.nav_buttons_by_page[9] = self.nk_group_rail.social_btn
         self.pages.currentChanged.connect(self._sync_top_nav_state)
         main_layout.addWidget(self.pages, 1)
         root_hbox.addWidget(right_shell, 1)
@@ -1126,6 +1152,7 @@ class FlowLocalHub(QMainWindow):
         if hasattr(self, "nk_group_rail"):
             self.nk_group_rail.set_graph_active(page_idx == 3)
             self.nk_group_rail.set_flashcards_active(page_idx == 2)
+            self.nk_group_rail.set_social_active(page_idx == 9)
 
     def _set_theme(self, theme_key: str):
         if theme_key not in _THEME_PALETTES or theme_key == self._current_theme:
@@ -1212,6 +1239,10 @@ class FlowLocalHub(QMainWindow):
             self.orb_radial_menu.set_theme(self._current_theme, p_sync, is_dark=is_dark)
         if hasattr(self, "nk_ribbon"):
             self.nk_ribbon.set_theme(self._current_theme, p_sync, is_dark=is_dark)
+        if hasattr(self, "nk_doc_pane"):
+            self.nk_doc_pane.set_theme(self._current_theme, p_sync, is_dark=is_dark)
+        if hasattr(self, "social_page"):
+            self.social_page.set_theme(self._current_theme, p_sync, is_dark=is_dark)
         if hasattr(self, "floating_whis"):
             self.floating_whis.set_theme(self._current_theme, p_sync, is_dark=is_dark)
         for sb_attr in ("nk_group_shimmer_banner", "nk_ai_shimmer_banner", "fc_shimmer_banner"):
@@ -1314,6 +1345,10 @@ class FlowLocalHub(QMainWindow):
             self.orb_radial_menu.set_theme(self._current_theme, p_sync, is_dark=is_dark)
         if hasattr(self, "nk_ribbon"):
             self.nk_ribbon.set_theme(self._current_theme, p_sync, is_dark=is_dark)
+        if hasattr(self, "nk_doc_pane"):
+            self.nk_doc_pane.set_theme(self._current_theme, p_sync, is_dark=is_dark)
+        if hasattr(self, "social_page"):
+            self.social_page.set_theme(self._current_theme, p_sync, is_dark=is_dark)
         if hasattr(self, "floating_whis"):
             self.floating_whis.set_theme(self._current_theme, p_sync, is_dark=is_dark)
         for sb_attr in ("nk_group_shimmer_banner", "nk_ai_shimmer_banner", "fc_shimmer_banner"):
@@ -1411,6 +1446,10 @@ class FlowLocalHub(QMainWindow):
         elif idx == 7:
             self._refresh_flowtime_page()
             self._periodic_google_calendar_sync()
+        elif idx == 9 and hasattr(self, "social_page"):
+            self.social_page.refresh_state()
+            if social_client.is_authenticated():
+                self.social_page.sync_remote_data()
 
     @staticmethod
     def _make_page(title: str, subtitle: str) -> (QWidget, QVBoxLayout):
@@ -2716,6 +2755,7 @@ class FlowLocalHub(QMainWindow):
         for pane in (self.nk_pane_left, self.nk_pane_right):
             pane.editor_body.cursorPositionChanged.connect(self._on_nk_editor_cursor_changed)
             pane.editor_body.selectionChanged.connect(self._on_nk_editor_cursor_changed)
+            pane.editor_body.speakerRenamed.connect(self._on_nk_speaker_renamed)
             pane.activated.connect(self._on_nk_pane_activated)
             pane.activeTabChanged.connect(self._on_nk_active_tab_changed)
             pane.lastTabClosed.connect(self._on_nk_pane_last_tab_closed)
@@ -2773,8 +2813,21 @@ class FlowLocalHub(QMainWindow):
         )
         col3_layout.addWidget(self.nk_ai_shimmer_banner, 0)
 
+        self.nk_doc_pane = SideDocumentPane(
+            theme_key=self._current_theme,
+            palette=p_init,
+            is_dark=is_dark,
+            parent=col3,
+        )
+        self.nk_doc_pane.hide()
+        self.nk_doc_pane.insertImageRequested.connect(self._on_doc_insert_image)
+        self.nk_doc_pane.insertTextRequested.connect(self._on_doc_insert_text)
+        self.nk_doc_pane.askWhisRequested.connect(self._on_doc_ask_whis)
+        self.nk_doc_pane.closed.connect(self._on_doc_pane_closed)
+
         self.nk_panes_splitter.addWidget(self.nk_pane_left)
         self.nk_panes_splitter.addWidget(self.nk_pane_right)
+        self.nk_panes_splitter.addWidget(self.nk_doc_pane)
         col3_layout.addWidget(self.nk_panes_splitter, 1)
 
         # Scorciatoie da tastiera FlowNotes (attive quando la pagina è visibile)
@@ -2887,6 +2940,7 @@ class FlowLocalHub(QMainWindow):
         r.historyRequested.connect(self._on_nk_history_clicked)
         r.exportFormatRequested.connect(self._export_notes_by_format)
         r.deleteNoteRequested.connect(lambda: self._on_nk_delete_note_from_switch(self._active_nk_pane()))
+        r.sendToFriendRequested.connect(self._on_nk_send_to_friend)
 
         # Tab Studio
         r.studioViewToggled.connect(self._on_nk_studio_btn_clicked)
@@ -2896,6 +2950,7 @@ class FlowLocalHub(QMainWindow):
         r.liveRecordRequested.connect(self._on_live_record_clicked)
         r.splitViewRequested.connect(self._on_nk_toggle_split_view)
         r.sendToSplitRequested.connect(self._on_nk_send_selection_to_other_pane)
+        r.sideDocumentRequested.connect(self._on_nk_toggle_side_document)
         r.focusModeRequested.connect(self._toggle_nk_focus_mode)
         r.proseWidthToggled.connect(self._on_nk_toggle_full_width)
         r.favoriteToggled.connect(self._on_nk_toggle_favorite_active)
@@ -4674,8 +4729,7 @@ class FlowLocalHub(QMainWindow):
         if in_split:
             if self.nk_pane_right.isHidden():
                 self.nk_pane_right.show()
-                w = max(self.nk_panes_splitter.width(), 840)
-                self.nk_panes_splitter.setSizes([w // 2, w // 2])
+                self._rebalance_nk_splitter()
             target_pane = self.nk_pane_right
             in_new_tab = True
 
@@ -4705,19 +4759,34 @@ class FlowLocalHub(QMainWindow):
             self._on_nk_pane_activated(self.nk_pane_right)
             self._sync_toolbar_from_active_pane()
 
+    def _rebalance_nk_splitter(self):
+        if not hasattr(self, "nk_panes_splitter"):
+            return
+        w = max(self.nk_panes_splitter.width(), 900)
+        has_right = hasattr(self, "nk_pane_right") and not self.nk_pane_right.isHidden()
+        has_doc = hasattr(self, "nk_doc_pane") and not self.nk_doc_pane.isHidden()
+        if has_right and has_doc:
+            self.nk_panes_splitter.setSizes([int(w * 0.36), int(w * 0.32), int(w * 0.32)])
+        elif has_right:
+            self.nk_panes_splitter.setSizes([w // 2, w // 2, 0])
+        elif has_doc:
+            self.nk_panes_splitter.setSizes([int(w * 0.54), 0, int(w * 0.46)])
+        else:
+            self.nk_panes_splitter.setSizes([w, 0, 0])
+
     def _on_nk_toggle_split_view(self):
         if not hasattr(self, "nk_pane_right"):
             return
         if not self.nk_pane_right.isHidden():
             self.nk_pane_right.hide()
+            self._rebalance_nk_splitter()
             self._nk_active_pane = None
             self._on_nk_pane_activated(self.nk_pane_left)
             self._sync_toolbar_from_active_pane()
             return
 
         self.nk_pane_right.show()
-        w = max(self.nk_panes_splitter.width(), 840)
-        self.nk_panes_splitter.setSizes([w // 2, w // 2])
+        self._rebalance_nk_splitter()
         if not self.nk_pane_right.tabs:
             cur_tab = self.nk_pane_left.active_tab()
             if cur_tab is not None and cur_tab.workspace_type == "local" and cur_tab.note_id:
@@ -4735,6 +4804,159 @@ class FlowLocalHub(QMainWindow):
         self._nk_active_pane = None
         self._on_nk_pane_activated(self.nk_pane_right)
         self._sync_toolbar_from_active_pane()
+
+    # -----------------------------------------------------------------
+    # PANNELLO DOCUMENTO LATERALE (PDF / PPTX) + DRAG & DROP
+    # -----------------------------------------------------------------
+    def _on_nk_toggle_side_document(self, checked: bool = False):
+        _ = checked
+        if not hasattr(self, "nk_doc_pane"):
+            return
+        if not self.nk_doc_pane.isHidden():
+            self.nk_doc_pane.hide()
+            self._rebalance_nk_splitter()
+            if hasattr(self, "nk_ribbon"):
+                self.nk_ribbon.set_side_document_active(False)
+            return
+
+        if not self.nk_doc_pane.is_loaded():
+            if not self.nk_doc_pane.open_file_dialog():
+                if hasattr(self, "nk_ribbon"):
+                    self.nk_ribbon.set_side_document_active(False)
+                return
+
+        self.nk_doc_pane.show()
+        self._rebalance_nk_splitter()
+        if hasattr(self, "nk_ribbon"):
+            self.nk_ribbon.set_side_document_active(True)
+
+    def _on_doc_pane_closed(self):
+        self._rebalance_nk_splitter()
+        if hasattr(self, "nk_ribbon"):
+            self.nk_ribbon.set_side_document_active(False)
+
+    def _on_doc_insert_image(self, qimg, label: str):
+        pane = self._active_nk_pane()
+        ed = pane.editor_body if pane is not None else None
+        if ed is None:
+            return
+        if ed.is_studio_view:
+            ed.set_studio_view(False)
+        ed._save_and_insert_image(qimg, alt=label or "Documento")
+        ed._show_discrete_toast(f"{label} inserita nella nota")
+        ed.setFocus()
+
+    def _on_doc_insert_text(self, text: str):
+        pane = self._active_nk_pane()
+        ed = pane.editor_body if pane is not None else None
+        if ed is None or not text:
+            return
+        if ed.is_studio_view:
+            ed.set_studio_view(False)
+        ed.insert_document_text_at_cursor(text, toast_label="Testo documento")
+
+    def _on_doc_ask_whis(self, doc_title: str, page_text: str, page_num: int):
+        excerpt = (page_text or "").strip()[:2800]
+        prompt = f"Spiega e sintetizza i concetti chiave di '{doc_title}' (Pagina {page_num}):\n\n{excerpt}"
+        if hasattr(self, "floating_whis"):
+            self.floating_whis.set_context(self._collect_whis_ui_context())
+            self.floating_whis.open_panel()
+            if hasattr(self.floating_whis, "input_edit"):
+                self.floating_whis.input_edit.setText(prompt)
+            self.floating_whis.raise_()
+
+    # -----------------------------------------------------------------
+    # INVIO NOTE AD AMICI, ACCOUNT SUPABASE & NOTIFICHE INBOX
+    # -----------------------------------------------------------------
+    def _collect_active_note_dict_for_send(self) -> Optional[Dict[str, Any]]:
+        pane = self._active_nk_pane()
+        if pane is None:
+            return None
+        tab = pane.active_tab()
+        if tab is None or getattr(tab, "workspace_type", "") in ("board", "channel"):
+            return None
+        if getattr(pane, "editor_body", None) is None:
+            return None
+        title = pane.editor_title.text().strip() or tab.title or "Nota senza titolo"
+        md = pane.editor_body.get_markdown_text()
+        if not md.strip() and not title:
+            return None
+        return {
+            "id": tab.note_id,
+            "title": title,
+            "content_markdown": md,
+            "subject": pane.editor_subject.text().strip() or tab.subject or "Generale",
+            "topic": pane.editor_topic.text().strip() or tab.topic or "Generale",
+            "note_type": pane.editor_type.currentText().strip() or tab.note_type or "appunto",
+            "profile": pane.editor_profile.currentText().strip() or tab.profile or self._nk_author_name(),
+        }
+
+    def _on_nk_send_to_friend(self):
+        note_dict = self._collect_active_note_dict_for_send()
+        if not note_dict:
+            QMessageBox.information(self, "Invia Nota", "Apri o scrivi una nota prima di inviarla ad un amico.")
+            return
+        dlg = SendNoteDialog(
+            note_dict,
+            palette=self._active_palette(),
+            is_dark=self._active_is_dark(),
+            on_sent_toast=lambda msg: self.show_toast(msg, title="Condivisione Note", level="success"),
+            parent=self,
+        )
+        dlg.openAccountRequested.connect(lambda: self._on_nav_clicked(9))
+        dlg.exec()
+
+    def _on_social_note_imported(self, note_id: int):
+        self._refresh_notes()
+        if hasattr(self, "nk_tree"):
+            self._refresh_notekeeper()
+        self._on_nav_clicked(1)
+        if note_id > 0:
+            self._load_note_into_nk_editor(note_id, pane=self._active_nk_pane(), in_new_tab=True)
+        self.show_toast(
+            "Nota salvata e aperta nel tuo Quaderno con formattazione e media completi!",
+            title="Inbox Note",
+            level="success",
+        )
+
+    def _update_social_badge(self, count: int):
+        if hasattr(self, "nk_group_rail") and hasattr(self.nk_group_rail, "set_social_badge"):
+            self.nk_group_rail.set_social_badge(count)
+
+    def _poll_social_notifications(self):
+        if not social_client.is_authenticated():
+            self._update_social_badge(0)
+            return
+        if getattr(self, "_social_poll_running", False):
+            return
+        self._social_poll_running = True
+
+        def _bg():
+            res = {"unread_notes": 0, "pending_requests": 0, "total": 0, "latest_note": None}
+            try:
+                res = social_client.poll_notifications()
+            except Exception:
+                pass
+            self._socialPollDoneSignal.emit(res)
+
+        threading.Thread(target=_bg, daemon=True, name="FlowLocal-SocialPoll").start()
+
+    def _on_social_poll_done(self, res: Dict[str, Any]):
+        self._social_poll_running = False
+        total = int(res.get("total") or 0)
+        self._update_social_badge(total)
+        latest = res.get("latest_note")
+        if latest and latest.get("id"):
+            lid = str(latest["id"])
+            if getattr(self, "_last_social_unread_id", None) != lid:
+                self._last_social_unread_id = lid
+                self.show_toast(
+                    f"Nuova nota ricevuta: {latest.get('note_title') or 'Nota condivisa'}",
+                    title="Inbox FlowLocal",
+                    level="info",
+                    action_label="Apri Inbox",
+                    on_action=lambda: self._on_nav_clicked(9),
+                )
 
     def _on_nk_split_specific_tab(self, source_pane: EditorPane, tab_idx: int):
         if tab_idx < 0 or tab_idx >= len(source_pane.tabs):
@@ -8096,11 +8318,15 @@ class FlowLocalHub(QMainWindow):
             pane.live_record_bar.stopRequested.connect(self._stop_live_recording)
             pane.live_record_bar.markerRequested.connect(self._on_live_record_marker_clicked)
             pane.live_record_bar.sourceChanged.connect(self._on_live_record_source_changed)
+            pane.live_record_bar.autoScrollToggled.connect(pane.editor_body.set_live_autoscroll)
+            pane.live_record_bar.diarizationToggled.connect(self._on_live_record_diarize_toggled)
 
         self._live_rec_pane = pane
         self._live_rec_tab_id = tab.tab_id
         self._live_rec_note_id = tab.note_id
 
+        pane.editor_body.set_live_session_active(True)
+        pane.editor_body.set_live_autoscroll(True)
         pane.live_record_bar.start_visual_session(SOURCE_SYSTEM)
         if hasattr(self, "nk_ribbon"):
             self.nk_ribbon.set_live_recording_active(True)
@@ -8109,8 +8335,10 @@ class FlowLocalHub(QMainWindow):
         target_tab_id = tab.tab_id
         sess.levelUpdated.connect(pane.live_record_bar.update_telemetry, Qt.ConnectionType.QueuedConnection)
         sess.statusChanged.connect(pane.live_record_bar.set_status_text, Qt.ConnectionType.QueuedConnection)
-        sess.segmentReady.connect(
-            lambda s_ms, _e_ms, txt, _w, p=pane, tid=target_tab_id: p.append_live_segment_to_tab(tid, s_ms, txt),
+        sess.segmentDiarizedReady.connect(
+            lambda s_ms, _e_ms, txt, cont, new_p, spk, p=pane, tid=target_tab_id: p.append_live_segment_to_tab(
+                tid, s_ms, txt, continued=cont, new_paragraph=new_p, speaker=spk
+            ),
             Qt.ConnectionType.QueuedConnection,
         )
         sess.recordingStopped.connect(self._on_live_recording_stopped, Qt.ConnectionType.QueuedConnection)
@@ -8121,6 +8349,14 @@ class FlowLocalHub(QMainWindow):
     def _on_live_record_pause_toggled(self, paused: bool):
         if getattr(self, "_live_rec_session", None) is not None:
             self._live_rec_session.set_paused(bool(paused))
+
+    def _on_live_record_diarize_toggled(self, enabled: bool):
+        if getattr(self, "_live_rec_session", None) is not None:
+            self._live_rec_session.set_diarization_enabled(bool(enabled))
+
+    def _on_nk_speaker_renamed(self, old_label: str, new_label: str):
+        if getattr(self, "_live_rec_session", None) is not None:
+            self._live_rec_session.rename_speaker(old_label, new_label)
 
     def _on_live_record_source_changed(self, source_mode: str):
         if getattr(self, "_live_rec_session", None) is not None:
@@ -8151,6 +8387,7 @@ class FlowLocalHub(QMainWindow):
         self._live_rec_note_id = None
 
         if pane is not None:
+            pane.editor_body.set_live_session_active(False)
             pane.live_record_bar.stop_visual_session()
         if hasattr(self, "nk_ribbon"):
             self.nk_ribbon.set_live_recording_active(False)
@@ -8703,6 +8940,31 @@ class FlowLocalHub(QMainWindow):
                     QMessageBox.information(self, "Esportazione completata", f"Tutte le note sono state esportate in:\n{path}")
                 except Exception as e:
                     QMessageBox.warning(self, "Errore esportazione", f"Impossibile esportare in Word:\n{e}")
+
+        elif fmt == "flownote":
+            note_dict = self._collect_active_note_dict_for_send()
+            if not note_dict:
+                QMessageBox.information(self, "Esporta .flownote", "Apri una nota prima di esportarla come pacchetto .flownote.")
+                return
+            safe_t = re.sub(r'[\\/:*?"<>|]+', "_", note_dict.get("title") or "Nota")[:45] or "Nota"
+            path, _ = QFileDialog.getSaveFileName(
+                self,
+                "Esporta pacchetto FlowNote (.flownote)",
+                f"{safe_t}_{timestamp}.flownote",
+                "Pacchetto FlowNote (*.flownote)",
+            )
+            if path:
+                try:
+                    me = social_client.current_user() or {}
+                    export_note_bundle_to_file(
+                        note_dict,
+                        path,
+                        sender_username=me.get("username", ""),
+                        sender_display_name=me.get("display_name", ""),
+                    )
+                    self.show_toast("Pacchetto .flownote esportato con formattazione e media!", title="FlowNotes", level="success")
+                except Exception as e:
+                    QMessageBox.warning(self, "Errore esportazione .flownote", str(e))
 
         elif fmt == "pdf":
             default_name = f"FlowLocal_Note_{timestamp}.pdf"

@@ -39,6 +39,9 @@ from PyQt6.QtGui import (
     QBrush,
     QColor,
     QDesktopServices,
+    QDragEnterEvent,
+    QDragMoveEvent,
+    QDropEvent,
     QFont,
     QFontMetricsF,
     QIcon,
@@ -137,6 +140,7 @@ PROP_IMAGE_REL_PATH = QTextFormat.Property.UserProperty + 24    # str: percorso 
 PROP_IMAGE_ALT = QTextFormat.Property.UserProperty + 25         # str: descrizione immagine
 
 FLOWNOTES_MD_MIME = "application/x-flownotes-markdown"
+FLOWNOTES_DOC_DRAG_MIME = "application/x-flownotes-doc-item"
 
 STATUS_BLOCK_STATES: Tuple[Tuple[str, str, str], ...] = (
     ("todo", "Da fare", "#64748B"),
@@ -166,6 +170,66 @@ TEXT_COLORS: List[Tuple[str, str]] = [
     ("Viola", "#A855F7"),
     ("Ciano", "#06B6D4"),
 ]
+
+
+_LIVE_CONTINUATION_WORDS = {
+    # Italiano
+    "e", "ed", "o", "od", "ma", "però", "quindi", "dunque", "allora", "cioè",
+    "oppure", "che", "cui", "chi", "dove", "quando", "come", "mentre", "perché",
+    "poiché", "siccome", "se", "non", "più", "anche", "ancora", "poi", "così",
+    "di", "del", "dello", "della", "dei", "degli", "delle", "a", "al", "allo",
+    "alla", "ai", "agli", "alle", "da", "dal", "dallo", "dalla", "dai", "dagli",
+    "dalle", "in", "nel", "nello", "nella", "nei", "negli", "nelle", "con", "su",
+    "sul", "sullo", "sulla", "sui", "sugli", "sulle", "per", "tra", "fra",
+    "il", "lo", "la", "i", "gli", "le", "un", "uno", "una",
+    # Inglese (termini e congiunzioni frequenti nel parlato misto tech/studio)
+    "and", "or", "but", "that", "which", "because", "so", "then", "while",
+    "where", "when", "if", "the", "a", "an", "to", "of", "in", "on", "for",
+    "with", "by", "from", "into", "is", "are", "was", "were",
+}
+
+
+def _stitch_live_continuation(
+    prev_text: str,
+    next_text: str,
+    forced_continuation: bool = False,
+) -> Tuple[bool, str]:
+    """
+    Decide se il segmento successivo continua la frase precedente (eliminando
+    eventuali punti spuri inseriti da Whisper a metà frase).
+    Restituisce `(strip_prev_dot, adjusted_next_text)`.
+    """
+    prev_s = (prev_text or "").rstrip()
+    next_s = (next_text or "").strip()
+    if not prev_s or not next_s:
+        return False, next_s
+
+    ends_single_dot = prev_s.endswith(".") and not prev_s.endswith("...")
+    ends_open_punct = prev_s[-1] in (",", ";", ":", "-", "—", "(")
+    ends_terminal_q_or_e = prev_s[-1] in ("?", "!")
+
+    m_first = re.match(r"^([A-Za-zÀ-ÖØ-öø-ÿ0-9'$]+)", next_s)
+    first_tok = m_first.group(1) if m_first else ""
+    starts_lower = bool(next_s[0].islower())
+    is_cont_word = first_tok.lower() in _LIVE_CONTINUATION_WORDS
+
+    should_stitch = False
+    if ends_open_punct:
+        should_stitch = True
+    elif not ends_terminal_q_or_e:
+        if forced_continuation or starts_lower or (ends_single_dot and is_cont_word):
+            should_stitch = True
+
+    strip_prev_dot = bool(ends_single_dot and should_stitch)
+
+    adj_next = next_s
+    if should_stitch and first_tok and not first_tok.startswith("$") and next_s[0].isupper():
+        is_acronym = len(first_tok) >= 2 and first_tok.isupper()
+        is_eng_i = first_tok == "I" or first_tok.startswith("I'")
+        if not is_acronym and not is_eng_i and (forced_continuation or strip_prev_dot or ends_open_punct):
+            adj_next = next_s[0].lower() + next_s[1:]
+
+    return strip_prev_dot, adj_next
 
 
 def _highlight_brush_for_hex(hex_color: str, dark_mode: bool) -> QBrush:
@@ -3601,6 +3665,7 @@ class ScientificNoteEditor(QTextEdit):
     askWhisSelectionRequested = pyqtSignal(str)
     wikilinkClicked = pyqtSignal(str)  # titolo nota cliccato con Ctrl+Click su [[Titolo]]
     audioSyncDataChanged = pyqtSignal()
+    speakerRenamed = pyqtSignal(str, str)  # (old_label, new_label)
 
     def __init__(self, parent: Optional[QWidget] = None, dark_mode: bool = True, reading_mode: bool = False):
         super().__init__(parent)
@@ -3644,6 +3709,24 @@ class ScientificNoteEditor(QTextEdit):
         self._toast_timer = QTimer(self)
         self._toast_timer.setSingleShot(True)
         self._toast_timer.timeout.connect(self._hide_discrete_toast)
+
+        # Trascrizione Live: cursore indipendente + sticky auto-scroll + fusione frasi continue
+        self._live_session_active: bool = False
+        self._live_autoscroll: bool = True
+        self._live_unseen_segments: int = 0
+        self._last_user_key_ts: float = 0.0
+        self._last_live_block_num: int = -1
+        self._last_live_block_text: str = ""
+        self._last_live_speaker: str = ""
+        self._btn_jump_to_live = QPushButton("↓ Torna al live", self)
+        self._btn_jump_to_live.setObjectName("LiveJumpBottomPill")
+        self._btn_jump_to_live.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_jump_to_live.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._btn_jump_to_live.setFixedHeight(28)
+        self._btn_jump_to_live.clicked.connect(self.scroll_to_live_bottom)
+        self._btn_jump_to_live.hide()
+        if self.verticalScrollBar() is not None:
+            self.verticalScrollBar().valueChanged.connect(self._on_vscroll_changed_live)
 
         self.setMouseTracking(True)
         self.viewport().setMouseTracking(True)
@@ -5767,18 +5850,37 @@ class ScientificNoteEditor(QTextEdit):
         alt: str = "Screenshot",
         max_width: Optional[int] = None,
     ):
-        w = qimg.width()
-        h = qimg.height()
+        dis = qimg.deviceIndependentSize()
+        src_lw = max(1, int(round(dis.width()))) if dis.width() > 0 else max(1, qimg.width())
+        src_lh = max(1, int(round(dis.height()))) if dis.height() > 0 else max(1, qimg.height())
+        w, h = src_lw, src_lh
         cap_w = int(max_width or MAX_INLINE_IMAGE_WIDTH)
         if w > cap_w and w > 0:
             ratio = cap_w / float(w)
             w = cap_w
-            h = max(1, int(h * ratio))
+            h = max(1, int(round(h * ratio)))
+
+        try:
+            ui_dpr = float(self.devicePixelRatioF() or 1.0)
+        except Exception:
+            ui_dpr = 1.0
+        target_dpr = max(2.0, min(4.0, ui_dpr))
+        phys_w = max(w, int(round(w * target_dpr)))
+        phys_h = max(h, int(round(h * target_dpr)))
+
+        if qimg.width() > phys_w:
+            disp_img = qimg.scaledToWidth(phys_w, Qt.TransformationMode.SmoothTransformation)
+        else:
+            disp_img = qimg.copy()
+        eff_dpr = max(1.0, disp_img.width() / float(max(1, w)))
+        h = max(1, int(round(disp_img.height() / eff_dpr)))
+        disp_img.setDevicePixelRatio(eff_dpr)
+
         uri = QUrl.fromLocalFile(image_path)
         self.document().addResource(
             QTextDocument.ResourceType.ImageResource,
             uri,
-            qimg,
+            disp_img,
         )
         fmt = QTextImageFormat()
         fmt.setName(uri.toString())
@@ -6880,7 +6982,11 @@ class ScientificNoteEditor(QTextEdit):
     # INCOLLA IMMAGINI (Ctrl+V) E DRAG & DROP
     # -----------------------------------------------------------------
     def canInsertFromMimeData(self, source: QMimeData) -> bool:
-        if source.hasImage() or source.hasFormat(FLOWNOTES_MD_MIME):
+        if (
+            source.hasImage()
+            or source.hasFormat(FLOWNOTES_MD_MIME)
+            or source.hasFormat(FLOWNOTES_DOC_DRAG_MIME)
+        ):
             return True
         if source.hasUrls():
             for url in source.urls():
@@ -7051,6 +7157,83 @@ class ScientificNoteEditor(QTextEdit):
             return
 
         super().insertFromMimeData(source)
+
+    def dragEnterEvent(self, event: QDragEnterEvent):
+        mime = event.mimeData()
+        if mime is not None and (mime.hasFormat(FLOWNOTES_DOC_DRAG_MIME) or self.canInsertFromMimeData(mime)):
+            event.acceptProposedAction()
+            return
+        super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event: QDragMoveEvent):
+        mime = event.mimeData()
+        if mime is not None and (mime.hasFormat(FLOWNOTES_DOC_DRAG_MIME) or mime.hasImage()):
+            drop_cur = self.cursorForPosition(event.position().toPoint())
+            if not drop_cur.isNull():
+                self.setTextCursor(drop_cur)
+                self.ensureCursorVisible()
+            event.acceptProposedAction()
+            return
+        super().dragMoveEvent(event)
+
+    def dropEvent(self, event: QDropEvent):
+        if self._is_studio_view:
+            event.ignore()
+            return
+        mime = event.mimeData()
+        if mime is not None and mime.hasFormat(FLOWNOTES_DOC_DRAG_MIME):
+            drop_cur = self.cursorForPosition(event.position().toPoint())
+            if not drop_cur.isNull():
+                self.setTextCursor(drop_cur)
+            try:
+                meta = json.loads(bytes(mime.data(FLOWNOTES_DOC_DRAG_MIME)).decode("utf-8", errors="replace"))
+            except Exception:
+                meta = {}
+            kind = str(meta.get("kind") or "page_image")
+            label = str(meta.get("label") or "Documento")
+            if kind in ("page_image", "crop_image") and mime.hasImage():
+                img = mime.imageData()
+                if isinstance(img, QImage) and not img.isNull():
+                    self._save_and_insert_image(img, alt=label)
+                    self._show_discrete_toast(f"{label} inserita nella nota")
+                    self.setFocus()
+                    event.acceptProposedAction()
+                    return
+            elif kind == "page_text":
+                txt = str(meta.get("text") or "").strip()
+                if txt:
+                    self.insert_document_text_at_cursor(txt, toast_label=label)
+                    event.acceptProposedAction()
+                    return
+        super().dropEvent(event)
+
+    def insert_document_text_at_cursor(self, text: str, toast_label: str = "Testo documento"):
+        """Inserisce testo estratto da un documento affiancato alla posizione corrente del cursore."""
+        if self._is_studio_view:
+            return
+        clean = (text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+        if not clean:
+            return
+        cur = self.textCursor()
+        cur.beginEditBlock()
+        if cur.hasSelection():
+            cur.removeSelectedText()
+        pos_in_blk = cur.positionInBlock()
+        blk_txt = cur.block().text()
+        if pos_in_blk > 0 and pos_in_blk - 1 < len(blk_txt) and blk_txt[pos_in_blk - 1] not in (" ", "\n", "\t"):
+            cur.insertText("\n")
+        self._insert_markdown_lines_at_cursor(
+            cur,
+            clean.split("\n"),
+            reuse_first_block=(cur.atBlockStart() and cur.block().text() == ""),
+            reading_defaults=self._reading_mode,
+        )
+        cur.endEditBlock()
+        self.setTextCursor(cur)
+        self.viewport().update()
+        self._on_internal_text_changed()
+        self._show_discrete_toast(f"{toast_label} inserito nella nota")
+        self.setFocus()
 
     def _save_and_insert_image(self, qimg: QImage, alt: str = "Screenshot"):
         ensure_note_media_dir()
@@ -7320,6 +7503,20 @@ class ScientificNoteEditor(QTextEdit):
 
             click_cur = self.cursorForPosition(event.pos())
             click_blk = click_cur.block()
+            if click_blk.isValid():
+                blk_spk = self._speaker_label_at_block(click_blk)
+                if blk_spk:
+                    first_act = menu.actions()[0] if menu.actions() else None
+                    spk_act = QAction(f"Rinomina '{blk_spk}' in tutta la nota...", menu)
+                    spk_act.triggered.connect(
+                        lambda _chk=False, sp=blk_spk: self.open_rename_speakers_dialog(focus_speaker=sp)
+                    )
+                    if first_act is not None:
+                        menu.insertAction(first_act, spk_act)
+                        menu.insertSeparator(first_act)
+                    else:
+                        menu.addAction(spk_act)
+
             if click_blk.isValid() and click_blk.blockFormat().property(PROP_BLOCK_KIND) == "status":
                 cur_st = str(click_blk.blockFormat().property(PROP_STATUS_VALUE) or "todo").strip().lower()
                 st_menu = QMenu("Cambia stato", menu)
@@ -7923,6 +8120,22 @@ class ScientificNoteEditor(QTextEdit):
         if self._is_studio_view:
             super().keyPressEvent(event)
             return
+
+        if key not in (
+            Qt.Key.Key_Shift,
+            Qt.Key.Key_Control,
+            Qt.Key.Key_Alt,
+            Qt.Key.Key_Meta,
+            Qt.Key.Key_Up,
+            Qt.Key.Key_Down,
+            Qt.Key.Key_Left,
+            Qt.Key.Key_Right,
+            Qt.Key.Key_PageUp,
+            Qt.Key.Key_PageDown,
+            Qt.Key.Key_Home,
+            Qt.Key.Key_End,
+        ):
+            self._last_user_key_ts = time.monotonic()
 
         # 0-pre. Scorciatoie inline rapide (Ctrl+B Grassetto, Ctrl+I Corsivo, Ctrl+U Sottolineato)
         if (
@@ -8673,28 +8886,95 @@ class ScientificNoteEditor(QTextEdit):
     # -----------------------------------------------------------------
     # TRASCRIZIONE LIVE EDITABILE SUL MOMENTO (BLOCCO 3)
     # -----------------------------------------------------------------
-    def append_live_transcript_segment(self, start_ms: int, text: str) -> int:
+    def set_live_session_active(self, active: bool):
+        self._live_session_active = bool(active)
+        self._last_live_block_num = -1
+        self._last_live_block_text = ""
+        self._last_live_speaker = ""
+        if not self._live_session_active:
+            self._live_unseen_segments = 0
+            self._btn_jump_to_live.hide()
+
+    def set_live_autoscroll(self, enabled: bool):
+        self._live_autoscroll = bool(enabled)
+        if self._live_autoscroll and self._live_session_active:
+            self.scroll_to_live_bottom()
+
+    def _style_jump_to_live_btn(self):
+        bg = "#1E293B" if self._dark_mode else "#0F172A"
+        bd = "#38BDF8" if self._dark_mode else "#0284C7"
+        self._btn_jump_to_live.setStyleSheet(
+            f"QPushButton#LiveJumpBottomPill {{ background-color: {bg}; color: #F8FAFC; "
+            f"border: 1px solid {bd}; border-radius: 14px; padding: 4px 12px; font-size: 11px; font-weight: 700; }}"
+            f"QPushButton#LiveJumpBottomPill:hover {{ background-color: {bd}; color: #0F172A; }}"
+        )
+
+    def _reposition_jump_to_live_btn(self):
+        if not hasattr(self, "_btn_jump_to_live"):
+            return
+        self._btn_jump_to_live.adjustSize()
+        vp = self.viewport()
+        w = max(120, self._btn_jump_to_live.sizeHint().width() + 8)
+        self._btn_jump_to_live.setFixedWidth(w)
+        px = max(12, vp.width() - w - 16)
+        py = max(12, vp.height() - self._btn_jump_to_live.height() - 14)
+        self._btn_jump_to_live.move(px, py)
+
+    def scroll_to_live_bottom(self):
+        vbar = self.verticalScrollBar()
+        if vbar is not None:
+            vbar.setValue(vbar.maximum())
+        self._live_unseen_segments = 0
+        self._btn_jump_to_live.hide()
+
+    def _on_vscroll_changed_live(self, _val: int = 0):
+        if not self._live_session_active:
+            return
+        vbar = self.verticalScrollBar()
+        if vbar is not None and vbar.value() >= vbar.maximum() - 36:
+            self._live_unseen_segments = 0
+            self._btn_jump_to_live.hide()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "_btn_jump_to_live") and self._btn_jump_to_live.isVisible():
+            self._reposition_jump_to_live_btn()
+
+    def append_live_transcript_segment(
+        self,
+        start_ms: int,
+        text: str,
+        *,
+        continued: bool = False,
+        new_paragraph: bool = True,
+        speaker: str = "",
+    ) -> int:
         """
-        Accoda in fondo al documento un segmento live '[MM:SS] testo' senza
-        spostare il cursore/selezione dell'utente che sta modificando altrove.
+        Accoda in fondo al documento un segmento live fondendo le continuazioni nella stessa
+        frase senza aggiungere punti spuri, separando i cambi di parlante ('Parlante N:')
+        e senza spostare cursore, selezione o scroll dell'utente.
         """
         clean_t = (text or "").strip()
         if not clean_t:
             return -1
+        clean_spk = (speaker or "").strip()
 
         total_sec = max(0, int(start_ms) // 1000)
         hh = total_sec // 3600
         mm = (total_sec % 3600) // 60
         ss = total_sec % 60
         ts_lbl = f"{hh}:{mm:02d}:{ss:02d}" if hh > 0 else f"{mm:02d}:{ss:02d}"
-        line_str = f"[{ts_lbl}] {clean_t}"
 
         doc = self.document()
         user_cur = self.textCursor()
         had_user_cur = user_cur is not None and not user_cur.isNull()
         orig_anchor = user_cur.anchor() if had_user_cur else 0
         orig_pos = user_cur.position() if had_user_cur else 0
-        was_at_end = had_user_cur and (orig_pos >= max(0, doc.characterCount() - 1)) and (orig_anchor == orig_pos)
+        doc_tail = max(0, doc.characterCount() - 1)
+        has_sel = had_user_cur and (orig_anchor != orig_pos)
+        recently_typed = (time.monotonic() - getattr(self, "_last_user_key_ts", 0.0)) < 1.5
+        user_editing_elsewhere = (not had_user_cur) or has_sel or (orig_pos < doc_tail) or recently_typed
+        was_at_end_idle = had_user_cur and (not has_sel) and (orig_pos >= doc_tail) and (not recently_typed)
 
         vbar = self.verticalScrollBar()
         orig_scroll = vbar.value() if vbar is not None else 0
@@ -8708,22 +8988,69 @@ class ScientificNoteEditor(QTextEdit):
         clean_cf.setFontStrikeOut(False)
         clean_cf.clearForeground()
 
+        speaker_changed = bool(clean_spk and clean_spk != self._last_live_speaker)
+        can_stitch = (
+            (not new_paragraph)
+            and (not speaker_changed)
+            and last_blk.isValid()
+            and last_blk.blockNumber() == self._last_live_block_num
+            and last_blk.text() == self._last_live_block_text
+            and last_blk.text().strip() != ""
+        )
+
         self._internal_update = True
         try:
             append_cur.beginEditBlock()
-            if last_blk.isValid() and last_blk.text().strip() != "":
-                append_cur.insertBlock()
-            append_cur.setBlockFormat(QTextBlockFormat())
-            append_cur.setBlockCharFormat(clean_cf)
-            append_cur.setCharFormat(clean_cf)
-            append_cur.block().setUserData(None)
-            append_cur.insertText(line_str, clean_cf)
-            inserted_blk_num = append_cur.blockNumber()
+            if can_stitch:
+                prev_raw = last_blk.text()
+                strip_dot, adj_next = _stitch_live_continuation(
+                    prev_raw,
+                    clean_t,
+                    forced_continuation=bool(continued),
+                )
+                if strip_dot:
+                    rstripped_len = len(prev_raw.rstrip())
+                    trim_start = last_blk.position() + max(0, rstripped_len - 1)
+                    del_cur = QTextCursor(doc)
+                    del_cur.setPosition(trim_start)
+                    del_cur.setPosition(last_blk.position() + len(prev_raw), QTextCursor.MoveMode.KeepAnchor)
+                    del_cur.removeSelectedText()
+                    append_cur.movePosition(QTextCursor.MoveOperation.End)
+                    adj_next = " " + adj_next.lstrip()
+                elif prev_raw.endswith((" ", "\t")):
+                    adj_next = adj_next.lstrip()
+                else:
+                    adj_next = " " + adj_next.lstrip()
+                append_cur.setCharFormat(clean_cf)
+                append_cur.insertText(adj_next, clean_cf)
+                inserted_blk_num = append_cur.blockNumber()
+            else:
+                if last_blk.isValid() and last_blk.text().strip() != "":
+                    append_cur.insertBlock()
+                append_cur.setBlockFormat(QTextBlockFormat())
+                append_cur.setBlockCharFormat(clean_cf)
+                append_cur.setCharFormat(clean_cf)
+                append_cur.block().setUserData(None)
+                if clean_spk:
+                    append_cur.insertText(f"[{ts_lbl}] ", clean_cf)
+                    spk_cf = QTextCharFormat(clean_cf)
+                    spk_cf.setProperty(PROP_INLINE_BOLD, True)
+                    self._apply_inline_visuals_to_format(spk_cf)
+                    append_cur.insertText(f"{clean_spk}:", spk_cf)
+                    append_cur.setCharFormat(clean_cf)
+                    append_cur.insertText(f" {clean_t}", clean_cf)
+                else:
+                    append_cur.insertText(f"[{ts_lbl}] {clean_t}", clean_cf)
+                inserted_blk_num = append_cur.blockNumber()
+            self._last_live_block_num = inserted_blk_num
+            self._last_live_block_text = append_cur.block().text()
+            if clean_spk:
+                self._last_live_speaker = clean_spk
             append_cur.endEditBlock()
         finally:
             self._internal_update = False
 
-        if had_user_cur and not was_at_end:
+        if had_user_cur and (user_editing_elsewhere or not was_at_end_idle):
             max_p = max(0, doc.characterCount() - 1)
             restore_cur = QTextCursor(doc)
             restore_cur.setPosition(min(orig_anchor, max_p))
@@ -8734,10 +9061,20 @@ class ScientificNoteEditor(QTextEdit):
             self.setTextCursor(restore_cur)
 
         if vbar is not None:
-            if was_near_bottom:
+            should_follow = bool(self._live_autoscroll and was_near_bottom)
+            if should_follow:
                 vbar.setValue(vbar.maximum())
+                self._live_unseen_segments = 0
+                self._btn_jump_to_live.hide()
             else:
                 vbar.setValue(orig_scroll)
+                if self._live_session_active:
+                    self._live_unseen_segments += 1
+                    self._style_jump_to_live_btn()
+                    self._btn_jump_to_live.setText(f"↓ Torna al live (+{self._live_unseen_segments})")
+                    self._reposition_jump_to_live_btn()
+                    self._btn_jump_to_live.show()
+                    self._btn_jump_to_live.raise_()
 
         self.viewport().update()
         self._on_internal_text_changed()
@@ -8756,3 +9093,198 @@ class ScientificNoteEditor(QTextEdit):
         cur.insertText(f"[{ts_lbl}] ", clean_cf)
         self.setTextCursor(cur)
         self.setFocus()
+
+    # -----------------------------------------------------------------
+    # RINOMINA GLOBALE PARLANTI IN TUTTA LA NOTA (E LIVE SESSION)
+    # -----------------------------------------------------------------
+    _SPEAKER_LINE_RE = re.compile(r"^(?:\[\d{1,2}:\d{2}(?::\d{2})?\]\s+)?([^:\n]{2,42}):(?:\s|$)")
+
+    def _speaker_label_at_block(self, block) -> str:
+        """Restituisce l'etichetta parlante del blocco se è un turno parlante reale."""
+        if not block.isValid():
+            return ""
+        txt = block.text()
+        m = self._SPEAKER_LINE_RE.match(txt)
+        if not m:
+            return ""
+        cand = (m.group(1) or "").strip()
+        low = cand.lower()
+        if not cand or low.startswith(("http", "mailto", "[audio")):
+            return ""
+        if re.match(r"^Parlante\s+\d+$", cand):
+            return cand
+        pos_in_doc = block.position() + m.start(1)
+        chk_cur = QTextCursor(self.document())
+        chk_cur.setPosition(min(pos_in_doc + 1, block.position() + len(txt)))
+        cf = chk_cur.charFormat()
+        if bool(cf.property(PROP_INLINE_BOLD)) or cf.fontWeight() >= QFont.Weight.Bold:
+            return cand
+        return ""
+
+    def detect_speaker_labels(self) -> List[str]:
+        """Raccoglie tutte le etichette parlante uniche presenti nel documento."""
+        found: List[str] = []
+        seen = set()
+        blk = self.document().begin()
+        while blk.isValid():
+            lbl = self._speaker_label_at_block(blk)
+            if lbl and lbl not in seen:
+                seen.add(lbl)
+                found.append(lbl)
+            blk = blk.next()
+        return found
+
+    def rename_speaker_globally(self, old_label: str, new_label: str) -> int:
+        """
+        Sostituisce tutte le ricorrenze di `old_label:` con `new_label:` nella nota,
+        preservando il formato grassetto, cursore, selezione e scroll.
+        """
+        old_clean = (old_label or "").strip().rstrip(":")
+        new_clean = (new_label or "").strip().rstrip(":")
+        if not old_clean or not new_clean or old_clean == new_clean:
+            return 0
+
+        doc = self.document()
+        user_cur = self.textCursor()
+        orig_anchor = user_cur.anchor() if not user_cur.isNull() else 0
+        orig_pos = user_cur.position() if not user_cur.isNull() else 0
+        vbar = self.verticalScrollBar()
+        orig_scroll = vbar.value() if vbar is not None else 0
+
+        matches: List[Tuple[int, int]] = []
+        blk = doc.begin()
+        while blk.isValid():
+            if self._speaker_label_at_block(blk) == old_clean:
+                txt = blk.text()
+                m = self._SPEAKER_LINE_RE.match(txt)
+                if m and (m.group(1) or "").strip() == old_clean:
+                    matches.append((blk.position() + m.start(1), blk.position() + m.end(1)))
+            blk = blk.next()
+
+        if not matches:
+            return 0
+
+        self._internal_update = True
+        try:
+            edit_cur = QTextCursor(doc)
+            edit_cur.beginEditBlock()
+            bold_cf = QTextCharFormat()
+            bold_cf.setProperty(PROP_INLINE_BOLD, True)
+            self._apply_inline_visuals_to_format(bold_cf)
+
+            # Sostituisci dal fondo verso l'alto così gli offset precedenti restano validi
+            for start_p, end_p in reversed(matches):
+                edit_cur.setPosition(start_p)
+                edit_cur.setPosition(end_p, QTextCursor.MoveMode.KeepAnchor)
+                edit_cur.insertText(new_clean, bold_cf)
+            edit_cur.endEditBlock()
+        finally:
+            self._internal_update = False
+
+        if self._last_live_speaker == old_clean:
+            self._last_live_speaker = new_clean
+        if self._last_live_block_num >= 0:
+            last_b = doc.findBlockByNumber(self._last_live_block_num)
+            if last_b.isValid():
+                self._last_live_block_text = last_b.text()
+
+        sync_changed = False
+        for seg in self._sync_segments:
+            if seg.get("speaker") == old_clean:
+                seg["speaker"] = new_clean
+                sync_changed = True
+        if sync_changed:
+            self._sync_dirty = True
+            self.audioSyncDataChanged.emit()
+
+        max_p = max(0, doc.characterCount() - 1)
+        restore = QTextCursor(doc)
+        restore.setPosition(min(orig_anchor, max_p))
+        restore.setPosition(
+            min(orig_pos, max_p),
+            QTextCursor.MoveMode.KeepAnchor if orig_pos != orig_anchor else QTextCursor.MoveMode.MoveAnchor,
+        )
+        self.setTextCursor(restore)
+        if vbar is not None:
+            vbar.setValue(orig_scroll)
+
+        self.viewport().update()
+        self._on_internal_text_changed()
+        self.speakerRenamed.emit(old_clean, new_clean)
+        self._show_discrete_toast(f"'{old_clean}' → '{new_clean}' ({len(matches)} occorrenze)")
+        return len(matches)
+
+    def open_rename_speakers_dialog(self, focus_speaker: str = ""):
+        """Apre un dialogo rapido per rinominare tutti i parlanti rilevati nella nota."""
+        labels = self.detect_speaker_labels()
+        if not labels:
+            self._show_discrete_toast("Nessun parlante rilevato nella nota (es. Parlante 1:)")
+            return
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Rinomina Parlanti nella Nota")
+        dlg.setMinimumWidth(420)
+        bg = "#0F172A" if self._dark_mode else "#FFFFFF"
+        card = "#162033" if self._dark_mode else "#F8FAFC"
+        bd = "#293548" if self._dark_mode else "#CBD5E1"
+        fg = "#F1F5F9" if self._dark_mode else "#0F172A"
+        muted = "#94A3B8" if self._dark_mode else "#475569"
+        dlg.setStyleSheet(
+            f"QDialog {{ background-color: {bg}; color: {fg}; }}"
+            f"QLabel {{ color: {fg}; font-size: 12.5px; }}"
+            f"QLineEdit {{ background-color: {card}; color: {fg}; border: 1px solid {bd}; "
+            f"border-radius: 7px; padding: 6px 10px; font-size: 12.5px; }}"
+            f"QPushButton {{ background-color: {card}; color: {fg}; border: 1px solid {bd}; "
+            f"border-radius: 7px; padding: 6px 14px; font-size: 12px; font-weight: 600; }}"
+            f"QPushButton#RenameSpkApplyBtn {{ background-color: #38BDF8; color: #0F172A; border: none; font-weight: 700; }}"
+        )
+
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(10)
+
+        hint = QLabel(
+            "Assegna un nome reale a ciascun parlante: verrà aggiornato automaticamente in tutta la nota.",
+            dlg,
+        )
+        hint.setWordWrap(True)
+        hint.setStyleSheet(f"color: {muted}; font-size: 11.5px;")
+        lay.addWidget(hint)
+
+        edits: List[Tuple[str, QLineEdit]] = []
+        focus_widget: Optional[QLineEdit] = None
+        for lbl in labels:
+            row = QHBoxLayout()
+            row.setSpacing(10)
+            tag = QLabel(lbl, dlg)
+            tag.setMinimumWidth(110)
+            inp = QLineEdit(lbl, dlg)
+            inp.setMinimumHeight(36)
+            inp.setPlaceholderText(f"Nuovo nome per {lbl}...")
+            row.addWidget(tag)
+            row.addWidget(inp, 1)
+            lay.addLayout(row)
+            edits.append((lbl, inp))
+            if focus_speaker and lbl == focus_speaker:
+                focus_widget = inp
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        btn_cancel = QPushButton("Annulla", dlg)
+        btn_cancel.clicked.connect(dlg.reject)
+        btn_row.addWidget(btn_cancel)
+        btn_apply = QPushButton("Applica a tutta la nota", dlg)
+        btn_apply.setObjectName("RenameSpkApplyBtn")
+        btn_apply.clicked.connect(dlg.accept)
+        btn_row.addWidget(btn_apply)
+        lay.addLayout(btn_row)
+
+        if focus_widget is not None:
+            focus_widget.setFocus()
+            focus_widget.selectAll()
+
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            for old_lbl, inp in edits:
+                new_lbl = inp.text().strip().rstrip(":")
+                if new_lbl and new_lbl != old_lbl:
+                    self.rename_speaker_globally(old_lbl, new_lbl)
