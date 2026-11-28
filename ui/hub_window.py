@@ -18,6 +18,7 @@ from datetime import datetime, date as dt_date, timedelta
 from typing import Callable, Dict, List, Optional, Any, Tuple
 import ctypes
 from ctypes import wintypes
+import json
 import os
 import re
 import sys
@@ -175,6 +176,7 @@ from ui.flownotes_workspace import (
     JoinOrCreateGroupDialog,
     TabContext,
     WorkspaceSwitcherButton,
+    _make_color_dot_icon,
 )
 from ui.flowtime_widgets import (
     FLOWTIME_COLOR_PALETTE,
@@ -2497,10 +2499,13 @@ class FlowLocalHub(QMainWindow):
         self.nk_card_view_btn.hide()
 
         # Albero Cartelle & Sottocartelle Stile Samsung Notes (FlowNotes)
+        self._nk_tree_expanded_state: Dict[str, bool] = self._load_nk_tree_expanded_state()
         self.nk_tree = SamsungNotesTreeWidget()
         self.nk_tree.setObjectName("NKTree")
         self.nk_tree.set_theme_palette(self._active_palette())
         self.nk_tree.currentItemChanged.connect(self._on_nk_tree_item_changed)
+        self.nk_tree.itemExpanded.connect(lambda it: self._on_nk_tree_item_expanded_changed(it, True))
+        self.nk_tree.itemCollapsed.connect(lambda it: self._on_nk_tree_item_expanded_changed(it, False))
         self.nk_tree.noteMovedToFolder.connect(self._on_nk_note_moved)
         self.nk_tree.folderMovedToParent.connect(self._on_nk_folder_moved)
         self.nk_tree.createSubfolderRequested.connect(self._on_nk_create_subfolder)
@@ -2857,14 +2862,18 @@ class FlowLocalHub(QMainWindow):
         splitter.setCollapsible(0, True)
         splitter.setCollapsible(1, True)
         splitter.setCollapsible(2, False)
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 0)
+        splitter.setStretchFactor(2, 1)
         for h_idx in (1, 2):
             handle = splitter.handle(h_idx)
             if handle is not None:
                 handle.setCursor(Qt.CursorShape.SplitHCursor)
-        splitter.splitterMoved.connect(lambda _pos, _idx: self._sync_nk_panel_toggles())
+        splitter.splitterMoved.connect(self._on_nk_splitter_moved)
 
-        # Layout a 2 colonne di default: Rail Gruppi a sinistra + Sidebar Unica 260px + Editor Centrato
-        splitter.setSizes([260, 0, 940])
+        # Layout a 2 colonne di default: Rail Gruppi a sinistra + Sidebar Unica persistita + Editor Centrato
+        self._nk_sidebar_width = self._load_nk_sidebar_width()
+        splitter.setSizes([self._nk_sidebar_width, 0, max(500, 1200 - self._nk_sidebar_width)])
         nk_container_layout.addWidget(splitter, 1)
 
         main_vbox.addWidget(nk_container, 1)
@@ -2941,25 +2950,29 @@ class FlowLocalHub(QMainWindow):
         r.exportFormatRequested.connect(self._export_notes_by_format)
         r.deleteNoteRequested.connect(lambda: self._on_nk_delete_note_from_switch(self._active_nk_pane()))
         r.sendToFriendRequested.connect(self._on_nk_send_to_friend)
+        r.favoriteToggled.connect(self._on_nk_toggle_favorite_active)
 
-        # Tab Studio
-        r.studioViewToggled.connect(self._on_nk_studio_btn_clicked)
-        r.rsvpRequested.connect(self._on_nk_rsvp_btn_clicked)
-        r.flashcardsRequested.connect(self._on_nk_extract_flashcards_clicked)
+        # Tab Audio
         r.timestampMarkerRequested.connect(self._on_nk_insert_timestamp_marker)
         r.liveRecordRequested.connect(self._on_live_record_clicked)
+        r.sbobinaRequested.connect(self._on_sbobina_clicked)
+        r.renameSpeakersRequested.connect(lambda: self._active_nk_pane().editor_body.open_rename_speakers_dialog())
+        r.exportAudioRequested.connect(lambda: self._active_nk_pane().audio_bar._on_download_audio_clicked())
+
+        # Tab Visualizza
+        r.studioViewToggled.connect(self._on_nk_studio_btn_clicked)
+        r.rsvpRequested.connect(self._on_nk_rsvp_btn_clicked)
         r.splitViewRequested.connect(self._on_nk_toggle_split_view)
         r.sendToSplitRequested.connect(self._on_nk_send_selection_to_other_pane)
         r.sideDocumentRequested.connect(self._on_nk_toggle_side_document)
         r.focusModeRequested.connect(self._toggle_nk_focus_mode)
         r.proseWidthToggled.connect(self._on_nk_toggle_full_width)
-        r.favoriteToggled.connect(self._on_nk_toggle_favorite_active)
 
         # Tab Whis
         r.askWhisRequested.connect(self._on_nk_ask_whis_clicked)
         r.summarizeRequested.connect(self._on_nk_summarize_clicked)
         r.aiCorrectSelectionRequested.connect(self._on_nk_ribbon_ai_correct)
-        r.sbobinaRequested.connect(self._on_sbobina_clicked)
+        r.flashcardsRequested.connect(self._on_nk_extract_flashcards_clicked)
         r.importSlideRequested.connect(self._on_import_slide_clicked)
 
     def _apply_nk_inline_action(self, fn):
@@ -3109,15 +3122,16 @@ class FlowLocalHub(QMainWindow):
         subj = (subject or "").strip()
         if not subj:
             return
-        if hasattr(self, "nk_search_edit"):
-            self.nk_search_edit.setText("")
+        if hasattr(self, "nk_search_input"):
+            self.nk_search_input.setText("")
         if hasattr(self, "nk_tree"):
             for i in range(self.nk_tree.topLevelItemCount()):
                 item = self.nk_tree.topLevelItem(i)
                 if item and subj.lower() in item.text(0).lower():
                     item.setExpanded(True)
                     self.nk_tree.setCurrentItem(item)
-                    self._on_nk_tree_item_clicked(item, 0)
+                    self.nk_tree.scrollToItem(item)
+                    self._on_nk_tree_item_changed(item, None)
                     break
 
     def _sync_workspace_highlight_from_tab(self, tab: Optional[TabContext]):
@@ -3164,17 +3178,33 @@ class FlowLocalHub(QMainWindow):
                 int(t.note_id)
                 for t in self.nk_pane_left.tabs
                 if t.workspace_type == "local" and t.note_id is not None
-            ]
+            ][:15]
+            l_act_tab = self.nk_pane_left.active_tab()
+            l_act_nid = (
+                int(l_act_tab.note_id)
+                if (l_act_tab is not None and l_act_tab.workspace_type == "local" and l_act_tab.note_id is not None)
+                else None
+            )
+            left_active = left_ids.index(l_act_nid) if (l_act_nid in left_ids) else (len(left_ids) - 1 if left_ids else 0)
+
             right_ids = [
                 int(t.note_id)
                 for t in self.nk_pane_right.tabs
                 if t.workspace_type == "local" and t.note_id is not None
-            ] if hasattr(self, "nk_pane_right") else []
+            ][:15] if hasattr(self, "nk_pane_right") else []
+            r_act_tab = self.nk_pane_right.active_tab() if hasattr(self, "nk_pane_right") else None
+            r_act_nid = (
+                int(r_act_tab.note_id)
+                if (r_act_tab is not None and r_act_tab.workspace_type == "local" and r_act_tab.note_id is not None)
+                else None
+            )
+            right_active = right_ids.index(r_act_nid) if (r_act_nid in right_ids) else (len(right_ids) - 1 if right_ids else -1)
+
             payload = {
-                "left_ids": left_ids[:15],
-                "left_active": self.nk_pane_left.current_tab_index,
-                "right_ids": right_ids[:15],
-                "right_active": self.nk_pane_right.current_tab_index if hasattr(self, "nk_pane_right") else -1,
+                "left_ids": left_ids,
+                "left_active": left_active,
+                "right_ids": right_ids,
+                "right_active": right_active,
                 "split_open": bool(hasattr(self, "nk_pane_right") and not self.nk_pane_right.isHidden() and right_ids),
             }
             db.set_setting("flownotes_open_session", json.dumps(payload))
@@ -5043,8 +5073,8 @@ class FlowLocalHub(QMainWindow):
     def _on_nk_shortcut_new_tab(self):
         pane = self._active_nk_pane()
         pane.open_new_empty_tab(
-            subject=self._nk_current_filter_subject or "Generale",
-            topic=self._nk_current_filter_topic or "Generale",
+            subject="",
+            topic="",
             profile=self._nk_author_name(),
         )
 
@@ -5420,9 +5450,109 @@ class FlowLocalHub(QMainWindow):
             self.nk_card_view_btn.setChecked(show)
         if show:
             total = max(sum(self.nk_splitter.sizes()), 1020)
-            c1_w = 260 if self.nk_col1.isVisible() else 0
+            sb_w = getattr(self, "_nk_sidebar_width", 260)
+            c1_w = sb_w if self.nk_col1.isVisible() else 0
             self.nk_splitter.setSizes([c1_w, 280, max(420, total - c1_w - 280)])
         self._sync_nk_panel_toggles()
+
+    def _load_nk_sidebar_width(self) -> int:
+        try:
+            raw = QSettings("FlowLocal", "Hub").value("nk_sidebar_width", 260)
+            w = int(raw)
+        except Exception:
+            w = 260
+        return max(160, min(520, w))
+
+    def _save_nk_sidebar_width(self, width: int):
+        w = max(160, min(520, int(width)))
+        self._nk_sidebar_width = w
+        try:
+            QSettings("FlowLocal", "Hub").setValue("nk_sidebar_width", w)
+        except Exception:
+            pass
+
+    def _on_nk_splitter_moved(self, _pos: int = 0, _idx: int = 0):
+        self._sync_nk_panel_toggles()
+        if not hasattr(self, "nk_splitter") or not hasattr(self, "nk_col1"):
+            return
+        sizes = self.nk_splitter.sizes()
+        if self.nk_col1.isVisible() and sizes and sizes[0] >= 120:
+            self._save_nk_sidebar_width(sizes[0])
+
+    @staticmethod
+    def _nk_tree_node_key(data: Any) -> Optional[str]:
+        if not isinstance(data, (tuple, list)) or not data:
+            return None
+        kind = data[0]
+        if kind in ("favorites", "recent", "trash_root"):
+            return str(kind)
+        if kind == "folder" and len(data) >= 2 and data[1] is not None:
+            return f"folder:{int(data[1])}"
+        return None
+
+    def _load_nk_tree_expanded_state(self) -> Dict[str, bool]:
+        try:
+            raw = QSettings("FlowLocal", "Hub").value("nk_tree_expanded_state", "{}")
+            parsed = json.loads(str(raw or "{}"))
+            if isinstance(parsed, dict):
+                return {str(k): bool(v) for k, v in parsed.items()}
+        except Exception:
+            pass
+        return {}
+
+    def _save_nk_tree_expanded_state(self):
+        try:
+            state = getattr(self, "_nk_tree_expanded_state", {}) or {}
+            QSettings("FlowLocal", "Hub").setValue("nk_tree_expanded_state", json.dumps(state))
+        except Exception:
+            pass
+
+    def _capture_nk_tree_expanded_state(self):
+        if not hasattr(self, "nk_tree") or getattr(self, "_nk_active_workspace_group_id", None) is not None:
+            return
+        sq = self.nk_search_input.text().strip() if hasattr(self, "nk_search_input") else ""
+        if sq:
+            return
+        state = getattr(self, "_nk_tree_expanded_state", None)
+        if not isinstance(state, dict):
+            state = {}
+            self._nk_tree_expanded_state = state
+
+        def _walk(it: QTreeWidgetItem):
+            key = self._nk_tree_node_key(it.data(0, Qt.ItemDataRole.UserRole))
+            if key is not None:
+                state[key] = bool(it.isExpanded())
+            for ci in range(it.childCount()):
+                ch = it.child(ci)
+                if ch is not None:
+                    _walk(ch)
+
+        for ti in range(self.nk_tree.topLevelItemCount()):
+            top = self.nk_tree.topLevelItem(ti)
+            if top is not None:
+                _walk(top)
+
+    def _on_nk_tree_item_expanded_changed(self, item: QTreeWidgetItem, expanded: bool):
+        if item is None or getattr(self, "_nk_active_workspace_group_id", None) is not None:
+            return
+        sq = self.nk_search_input.text().strip() if hasattr(self, "nk_search_input") else ""
+        if sq:
+            return
+        key = self._nk_tree_node_key(item.data(0, Qt.ItemDataRole.UserRole))
+        if key is None:
+            return
+        if not isinstance(getattr(self, "_nk_tree_expanded_state", None), dict):
+            self._nk_tree_expanded_state = {}
+        self._nk_tree_expanded_state[key] = bool(expanded)
+        self._save_nk_tree_expanded_state()
+
+    def _should_expand_nk_node(self, key: str, default: bool, has_search: bool) -> bool:
+        if has_search:
+            return True
+        state = getattr(self, "_nk_tree_expanded_state", None) or {}
+        if key in state:
+            return bool(state[key])
+        return bool(default)
 
     def _is_nk_col_collapsed(self, col_idx: int) -> bool:
         col = self.nk_col1 if col_idx == 0 else self.nk_col2
@@ -5453,7 +5583,7 @@ class FlowLocalHub(QMainWindow):
         col = self.nk_col1 if col_idx == 0 else self.nk_col2
         if col_idx == 0 and hasattr(self, "nk_group_rail"):
             self.nk_group_rail.show()
-        target_w = 260 if col_idx == 0 else 280
+        target_w = getattr(self, "_nk_sidebar_width", 260) if col_idx == 0 else 280
         col.show()
         sizes = self.nk_splitter.sizes()
         if len(sizes) == 3:
@@ -5472,8 +5602,9 @@ class FlowLocalHub(QMainWindow):
                 self.nk_group_rail.show()
             self.nk_col1.show()
             total = max(sum(self.nk_splitter.sizes()), 1020)
+            sb_w = getattr(self, "_nk_sidebar_width", 260)
             c2_w = 280 if self.nk_col2.isVisible() else 0
-            self.nk_splitter.setSizes([260, c2_w, max(420, total - 260 - c2_w)])
+            self.nk_splitter.setSizes([sb_w, c2_w, max(420, total - sb_w - c2_w)])
             if hasattr(self, "nk_ribbon"):
                 prev_coll = getattr(self, "_nk_ribbon_collapsed_before_focus", None)
                 if prev_coll is not None:
@@ -5502,7 +5633,13 @@ class FlowLocalHub(QMainWindow):
         leaf.setData(0, Qt.ItemDataRole.UserRole, ("note", note["id"]))
         leaf.setData(0, ROLE_NODE_DATA, ("note", note["id"]))
         leaf.setData(0, ROLE_IS_FOLDER, False)
-        leaf.setToolTip(0, f"★ {clean_t}" if is_favorite else clean_t)
+        live_nid = getattr(self, "_live_rec_note_id", None)
+        is_rec_live = (live_nid is not None and note.get("id") is not None and int(note["id"]) == int(live_nid))
+        if is_rec_live:
+            leaf.setIcon(0, _make_color_dot_icon("#EF4444", size=11, ring=True))
+            leaf.setToolTip(0, f"● Registrazione live in corso — {clean_t}")
+        else:
+            leaf.setToolTip(0, f"★ {clean_t}" if is_favorite else clean_t)
         leaf.setForeground(0, QBrush(QColor(p["text"])))
         leaf.setFlags(
             Qt.ItemFlag.ItemIsEnabled
@@ -5558,6 +5695,8 @@ class FlowLocalHub(QMainWindow):
         folders = db.get_folders_tree(profile=prof_filter)
 
         self.nk_tree.blockSignals(True)
+        if not sq and self.nk_tree.topLevelItemCount() > 0:
+            self._capture_nk_tree_expanded_state()
         self.nk_tree.clear()
 
         # 1. Voce fissa/collassabile in cima: Tutte le note
@@ -5591,7 +5730,7 @@ class FlowLocalHub(QMainWindow):
             fav_item.addChild(self._make_note_leaf_item(n, p, max_len=30))
         self.nk_tree.addTopLevelItem(fav_item)
         if fav_notes:
-            fav_item.setExpanded(True)
+            fav_item.setExpanded(self._should_expand_nk_node("favorites", True, bool(sq)))
 
         # 1c. Sezione rapida: Tutti i To-Do aperti (aggregati da tutte le note)
         open_todos = db.get_all_note_todos(include_completed=False, profile=prof_filter)
@@ -5622,7 +5761,7 @@ class FlowLocalHub(QMainWindow):
         for n in recent_slice:
             recent_item.addChild(self._make_note_leaf_item(n, p, max_len=32))
         self.nk_tree.addTopLevelItem(recent_slice and recent_item or recent_item)
-        recent_item.setExpanded(True)
+        recent_item.setExpanded(self._should_expand_nk_node("recent", True, bool(sq)))
 
         # 3. Albero gerarchico delle cartelle & sottocartelle
         notes_by_folder: Dict[Optional[int], List[Dict]] = {}
@@ -5663,7 +5802,7 @@ class FlowLocalHub(QMainWindow):
                 total_count += sub_cnt
                 if not sq or sub_cnt > 0:
                     f_item.addChild(sub_item)
-                    sub_item.setExpanded(True)
+                    sub_item.setExpanded(self._should_expand_nk_node(f"folder:{sub_f['id']}", True, bool(sq)))
 
             for n in direct_notes:
                 f_item.addChild(self._make_note_leaf_item(n, p, max_len=30))
@@ -5671,17 +5810,17 @@ class FlowLocalHub(QMainWindow):
             f_item.setData(0, ROLE_COUNT, total_count)
             return f_item, total_count
 
-        for root_f in children_by_parent.get(None, []):
-            r_item, r_cnt = _build_folder_node(root_f)
-            if not sq or r_cnt > 0:
-                self.nk_tree.addTopLevelItem(r_item)
-                r_item.setExpanded(True)
-
-        # Eventuali note orfane senza folder_id
+        # Eventuali note fuori cartella (root del Quaderno, visibili prima delle cartelle per trascinarle)
         orphan_notes = notes_by_folder.get(None, [])
         if orphan_notes:
             for n in orphan_notes:
                 self.nk_tree.addTopLevelItem(self._make_note_leaf_item(n, p, max_len=32))
+
+        for root_f in children_by_parent.get(None, []):
+            r_item, r_cnt = _build_folder_node(root_f)
+            if not sq or r_cnt > 0:
+                self.nk_tree.addTopLevelItem(r_item)
+                r_item.setExpanded(self._should_expand_nk_node(f"folder:{root_f['id']}", True, bool(sq)))
 
         # 3b. Accesso rapido discreto al Grafo Concettuale (Quaderno Locale)
         graph_item = QTreeWidgetItem(["Grafo Concettuale"])
@@ -5727,8 +5866,7 @@ class FlowLocalHub(QMainWindow):
             t_leaf.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsDragEnabled)
             trash_item.addChild(t_leaf)
         self.nk_tree.addTopLevelItem(trash_item)
-        if sq and trashed_notes:
-            trash_item.setExpanded(True)
+        trash_item.setExpanded(self._should_expand_nk_node("trash_root", False, bool(sq and trashed_notes)))
 
         self.nk_tree.blockSignals(False)
         self._refresh_nk_notes_list()
@@ -6033,11 +6171,11 @@ class FlowLocalHub(QMainWindow):
 
     def _restore_initial_note_if_needed(self, notes: List[Dict[str, Any]]):
         """Apre all'avvio la nota/sessione configurata dall'utente in Impostazioni."""
-        mode = (db.get_setting("startup_note_mode", "last_viewed") or "last_viewed").strip().lower()
+        mode = (db.get_setting("startup_note_mode", "restore_tabs") or "restore_tabs").strip().lower()
         if mode == "empty":
             self._active_nk_pane().open_new_empty_tab(
-                subject="Generale",
-                topic="Generale",
+                subject="",
+                topic="",
                 profile=self._nk_author_name(),
             )
             return
@@ -6047,8 +6185,21 @@ class FlowLocalHub(QMainWindow):
             if raw_sess:
                 try:
                     sess = json.loads(raw_sess)
-                    left_ids = [int(i) for i in (sess.get("left_ids") or []) if db.get_study_note_by_id(int(i))]
-                    right_ids = [int(i) for i in (sess.get("right_ids") or []) if db.get_study_note_by_id(int(i))]
+
+                    def _valid_ids(raw_list):
+                        out = []
+                        for i in (raw_list or []):
+                            try:
+                                nid = int(i)
+                            except Exception:
+                                continue
+                            rec = db.get_study_note_by_id(nid)
+                            if rec and not int(rec.get("trashed") or 0):
+                                out.append(nid)
+                        return out
+
+                    left_ids = _valid_ids(sess.get("left_ids"))
+                    right_ids = _valid_ids(sess.get("right_ids"))
                     if left_ids:
                         self._restoring_nk_session = True
                         try:
@@ -7229,8 +7380,8 @@ class FlowLocalHub(QMainWindow):
 
     def _on_nk_new_note_clicked(self):
         self._active_nk_pane().open_new_empty_tab(
-            subject=self._nk_current_filter_subject or "Generale",
-            topic=self._nk_current_filter_topic or "Generale",
+            subject="",
+            topic="",
             profile=self._nk_author_name(),
         )
 
@@ -8317,7 +8468,7 @@ class FlowLocalHub(QMainWindow):
             pane.live_record_bar.pauseToggled.connect(self._on_live_record_pause_toggled)
             pane.live_record_bar.stopRequested.connect(self._stop_live_recording)
             pane.live_record_bar.markerRequested.connect(self._on_live_record_marker_clicked)
-            pane.live_record_bar.sourceChanged.connect(self._on_live_record_source_changed)
+            pane.live_record_bar.sourceSelected.connect(self._on_live_record_source_selected)
             pane.live_record_bar.autoScrollToggled.connect(pane.editor_body.set_live_autoscroll)
             pane.live_record_bar.diarizationToggled.connect(self._on_live_record_diarize_toggled)
 
@@ -8328,6 +8479,9 @@ class FlowLocalHub(QMainWindow):
         pane.editor_body.set_live_session_active(True)
         pane.editor_body.set_live_autoscroll(True)
         pane.live_record_bar.start_visual_session(SOURCE_SYSTEM)
+        pane.set_recording_target(tab.tab_id, tab.note_id)
+        if hasattr(self, "nk_tree"):
+            self._refresh_notekeeper()
         if hasattr(self, "nk_ribbon"):
             self.nk_ribbon.set_live_recording_active(True)
 
@@ -8362,6 +8516,14 @@ class FlowLocalHub(QMainWindow):
         if getattr(self, "_live_rec_session", None) is not None:
             self._live_rec_session.switch_source(source_mode)
 
+    def _on_live_record_source_selected(self, source_mode: str, target_pid: int, app_name: str):
+        if getattr(self, "_live_rec_session", None) is not None:
+            self._live_rec_session.switch_source(
+                source_mode,
+                target_pid=(int(target_pid) if target_pid else None),
+                target_app_name=app_name,
+            )
+
     def _on_live_record_marker_clicked(self):
         pane = self._live_rec_pane or self._active_nk_pane()
         if getattr(self, "_live_rec_session", None) is not None and pane is not None:
@@ -8387,6 +8549,7 @@ class FlowLocalHub(QMainWindow):
         self._live_rec_note_id = None
 
         if pane is not None:
+            pane.set_recording_target(None, None)
             pane.editor_body.set_live_session_active(False)
             pane.live_record_bar.stop_visual_session()
         if hasattr(self, "nk_ribbon"):

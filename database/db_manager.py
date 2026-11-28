@@ -1018,8 +1018,8 @@ class DatabaseManager:
         tags: str = "",
         parent_note_id: Optional[int] = None,
         profile: str = "Alessandro",
-        subject: str = "Generale",
-        topic: str = "Generale",
+        subject: str = "",
+        topic: str = "",
         created_by_name: Optional[str] = None,
         created_by_email: Optional[str] = None,
         created_by_avatar: Optional[str] = None,
@@ -1071,7 +1071,7 @@ class DatabaseManager:
         ))
         new_id = cursor.lastrowid
         conn.commit()
-        if parent_note_id is None and note_type != "Flashcard":
+        if parent_note_id is None and note_type != "Flashcard" and (subject or "").strip():
             self.sync_folders_from_notes()
         return new_id
 
@@ -1338,11 +1338,13 @@ class DatabaseManager:
             gen_id = gen_row["id"]
 
         cursor.execute("""
-            SELECT id, COALESCE(NULLIF(TRIM(subject), ''), 'Generale') as subj,
-                   COALESCE(NULLIF(TRIM(topic), ''), 'Generale') as top,
+            SELECT id, TRIM(subject) as subj,
+                   COALESCE(NULLIF(TRIM(topic), ''), TRIM(subject)) as top,
                    COALESCE(NULLIF(TRIM(profile), ''), 'Alessandro') as prof
             FROM study_notes
-            WHERE folder_id IS NULL AND (parent_note_id IS NULL AND note_type != 'Flashcard')
+            WHERE folder_id IS NULL
+              AND TRIM(COALESCE(subject, '')) != ''
+              AND (parent_note_id IS NULL AND note_type != 'Flashcard')
         """)
         orphan_notes = cursor.fetchall()
         if not orphan_notes:

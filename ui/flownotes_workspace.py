@@ -1622,6 +1622,7 @@ class Win11TabBar(QWidget):
         self._palette: Dict[str, str] = {}
         self._drag_start_pos: Optional[QPoint] = None
         self._drag_tab_idx: int = -1
+        self._recording_tab_id: Optional[str] = None
         self.setObjectName("NKWin11TabStrip")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setAcceptDrops(True)
@@ -1695,13 +1696,21 @@ class Win11TabBar(QWidget):
             f"QPushButton#NKNewTabBtn:hover {{ background-color: {btn_hv}; }}"
         )
 
+    def set_recording_tab_id(self, tab_id: Optional[str]):
+        self._recording_tab_id = tab_id or None
+
     def sync_tabs(self, tabs: List[TabContext], active_idx: int):
         self.tab_bar.blockSignals(True)
         while self.tab_bar.count() > 0:
             self.tab_bar.removeTab(0)
 
         for i, tab in enumerate(tabs):
-            if tab.workspace_type in ("group", "board", "channel"):
+            is_rec = bool(self._recording_tab_id and tab.tab_id == self._recording_tab_id)
+            if is_rec:
+                gcol = _group_color(tab.group_rec) if tab.workspace_type in ("group", "board", "channel") else None
+                ic = _make_color_dot_icon("#EF4444", size=12, ring=True)
+                tip = f"● REC in corso — {tab.title}"
+            elif tab.workspace_type in ("group", "board", "channel"):
                 gcol = _group_color(tab.group_rec)
                 ic = _make_color_dot_icon(gcol, size=12, ring=(tab.workspace_type in ("board", "channel")))
                 gname = (tab.group_rec or {}).get("group_name") or "Gruppo"
@@ -1731,15 +1740,25 @@ class Win11TabBar(QWidget):
                 f"QPushButton#NKTabCloseBtn:pressed {{ background-color: {close_pr}; }}"
             )
             close_btn.clicked.connect(lambda _chk=False, btn=close_btn: self._on_close_btn_clicked(btn))
-            self.tab_bar.setTabButton(idx, QTabBar.ButtonPosition.RightSide, close_btn)
+
+            close_wrap = QWidget(self.tab_bar)
+            close_wrap.setStyleSheet("background: transparent; border: none;")
+            close_wrap.setFixedSize(24, 18)
+            cw_lay = QHBoxLayout(close_wrap)
+            cw_lay.setContentsMargins(0, 0, 6, 0)
+            cw_lay.setSpacing(0)
+            cw_lay.addWidget(close_btn, 0, Qt.AlignmentFlag.AlignCenter)
+            self.tab_bar.setTabButton(idx, QTabBar.ButtonPosition.RightSide, close_wrap)
 
         if 0 <= active_idx < self.tab_bar.count():
             self.tab_bar.setCurrentIndex(active_idx)
         self.tab_bar.blockSignals(False)
 
     def _on_close_btn_clicked(self, btn: QPushButton):
+        parent_w = btn.parentWidget()
         for idx in range(self.tab_bar.count()):
-            if self.tab_bar.tabButton(idx, QTabBar.ButtonPosition.RightSide) is btn:
+            tb = self.tab_bar.tabButton(idx, QTabBar.ButtonPosition.RightSide)
+            if tb is btn or (parent_w is not None and tb is parent_w):
                 self.tabCloseRequested.emit(idx)
                 return
 
@@ -2807,6 +2826,8 @@ class EditorPane(QWidget):
         self._split_mode: bool = False
         self._full_width_mode: bool = True
         self._autosave_thread = None
+        self._recording_tab_id: Optional[str] = None
+        self._recording_note_id: Optional[int] = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -2864,8 +2885,8 @@ class EditorPane(QWidget):
         self._header_container = QWidget(self.editor_page)
         self._header_container.setStyleSheet("background: transparent; border: none;")
         self._header_vbox = QVBoxLayout(self._header_container)
-        self._header_vbox.setContentsMargins(28, 12, 28, 0)
-        self._header_vbox.setSpacing(6)
+        self._header_vbox.setContentsMargins(24, 4, 24, 0)
+        self._header_vbox.setSpacing(3)
         ed_lay.addWidget(self._header_container)
 
         self.trash_banner = QFrame()
@@ -2932,20 +2953,48 @@ class EditorPane(QWidget):
         title_row.setContentsMargins(0, 0, 0, 0)
         title_row.setSpacing(6)
 
+        self.editor_rec_dot = QLabel("●")
+        self.editor_rec_dot.setObjectName("NKEditorRecDot")
+        self.editor_rec_dot.setFixedSize(14, 14)
+        self.editor_rec_dot.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.editor_rec_dot.setStyleSheet(
+            "color: #EF4444; font-size: 12px; font-weight: 700; background: transparent; border: none;"
+        )
+        self.editor_rec_dot.setToolTip("Registrazione live in corso su questa nota")
+        self.editor_rec_dot.hide()
+        title_row.addWidget(self.editor_rec_dot, 0, Qt.AlignmentFlag.AlignVCenter)
+
         self.editor_title = DictationGhostLineEdit(dark_mode=is_dark)
         self.editor_title.setObjectName("NKEditorTitle")
         self.editor_title.setPlaceholderText("Titolo della nota...")
-        self.editor_title.setMinimumHeight(36)
+        self.editor_title.setMinimumHeight(34)
         title_row.addWidget(self.editor_title, 1)
+
+        self.autosave_badge = QLabel("✓ Salvato")
+        self.autosave_badge.setObjectName("NKAutoSaveBadge")
+        self.autosave_badge.setStyleSheet(
+            "background: transparent; border: none; color: #64748B; font-size: 11px; font-weight: 400;"
+        )
+        title_row.addWidget(self.autosave_badge, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.btn_auto_title = QPushButton("")
         self.btn_auto_title.setObjectName("NKToolbarIconBtn")
-        self.btn_auto_title.setFixedSize(28, 28)
+        self.btn_auto_title.setFixedSize(26, 26)
         self.btn_auto_title.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_auto_title.setIcon(get_icon("magic", theme_key=theme_key, role="accent", size=14))
         self.btn_auto_title.setToolTip("Genera titolo automatico in base al contenuto della nota")
         self.btn_auto_title.clicked.connect(lambda: self.trigger_auto_title(manual=True))
-        title_row.addWidget(self.btn_auto_title)
+        title_row.addWidget(self.btn_auto_title, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.btn_note_meta = QPushButton("")
+        self.btn_note_meta.setObjectName("NKToolbarIconBtn")
+        self.btn_note_meta.setCheckable(True)
+        self.btn_note_meta.setChecked(False)
+        self.btn_note_meta.setFixedSize(26, 26)
+        self.btn_note_meta.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_note_meta.setIcon(get_icon("sliders", theme_key=theme_key, role="subtitle", size=13))
+        self.btn_note_meta.setToolTip("Mostra o nascondi dettagli nota (Cartella, Argomento, Tipo, Profilo)")
+        title_row.addWidget(self.btn_note_meta, 0, Qt.AlignmentFlag.AlignVCenter)
         self._header_vbox.addLayout(title_row)
 
         self.editor_author_lbl = QLabel("")
@@ -2957,12 +3006,15 @@ class EditorPane(QWidget):
         self.editor_author_lbl.setVisible(False)
         self._header_vbox.addWidget(self.editor_author_lbl)
 
-        meta_grid = QHBoxLayout()
+        self._meta_bar = QWidget(self._header_container)
+        self._meta_bar.setStyleSheet("background: transparent; border: none;")
+        meta_grid = QHBoxLayout(self._meta_bar)
+        meta_grid.setContentsMargins(0, 0, 0, 2)
         meta_grid.setSpacing(4)
 
         self.editor_subject = QLineEdit()
         self.editor_subject.setObjectName("NKEditorPill")
-        self.editor_subject.setPlaceholderText("Cartella")
+        self.editor_subject.setPlaceholderText("Nessuna cartella")
         self.editor_subject.setFixedHeight(24)
         self.editor_subject.setMinimumWidth(48)
         self.editor_subject.setMaximumWidth(150)
@@ -3005,22 +3057,25 @@ class EditorPane(QWidget):
         meta_grid.addWidget(self.editor_profile)
 
         meta_grid.addStretch(1)
-        self.autosave_badge = QLabel("✓ Salvato")
-        self.autosave_badge.setObjectName("NKAutoSaveBadge")
-        self.autosave_badge.setStyleSheet(
-            "background: transparent; border: none; color: #64748B; font-size: 11px; font-weight: 400;"
-        )
-        meta_grid.addWidget(self.autosave_badge)
-        self._header_vbox.addLayout(meta_grid)
+        self._meta_bar.hide()
+        self.btn_note_meta.toggled.connect(self._meta_bar.setVisible)
+        self._header_vbox.addWidget(self._meta_bar)
 
         divider = QFrame()
         divider.setObjectName("NKEditorDivider")
         divider.setFixedHeight(1)
         self._header_vbox.addWidget(divider)
 
-        self.live_record_bar = LiveRecordBar(self.editor_page)
+        self._live_bar_wrap = QWidget(self.editor_page)
+        self._live_bar_wrap.setStyleSheet("background: transparent; border: none;")
+        self._live_bar_wrap_lay = QHBoxLayout(self._live_bar_wrap)
+        self._live_bar_wrap_lay.setContentsMargins(24, 4, 24, 2)
+        self._live_bar_wrap_lay.setSpacing(0)
+        self.live_record_bar = LiveRecordBar(self._live_bar_wrap)
         self.live_record_bar.hide()
-        ed_lay.addWidget(self.live_record_bar)
+        self._live_bar_wrap_lay.addWidget(self.live_record_bar)
+        self._live_bar_wrap.hide()
+        ed_lay.addWidget(self._live_bar_wrap)
 
         self._editor_body_row = QWidget(self.editor_page)
         body_row_lay = QHBoxLayout(self._editor_body_row)
@@ -3041,11 +3096,19 @@ class EditorPane(QWidget):
         body_row_lay.addWidget(self.editor_body, 1)
         ed_lay.addWidget(self._editor_body_row, 1)
 
-        self.audio_bar = AudioSyncBar(self)
+        self._audio_bar_wrap = QWidget(self.editor_page)
+        self._audio_bar_wrap.setStyleSheet("background: transparent; border: none;")
+        self._audio_bar_wrap_lay = QHBoxLayout(self._audio_bar_wrap)
+        self._audio_bar_wrap_lay.setContentsMargins(16, 6, 16, 10)
+        self._audio_bar_wrap_lay.setSpacing(0)
+        self.audio_bar = AudioSyncBar(self._audio_bar_wrap)
         self.audio_bar.renameSpeakersRequested.connect(self.editor_body.open_rename_speakers_dialog)
         self.live_record_bar.renameSpeakersRequested.connect(self.editor_body.open_rename_speakers_dialog)
         self.audio_bar.hide()
-        ed_lay.addWidget(self.audio_bar)
+        self.audio_bar.installEventFilter(self)
+        self._audio_bar_wrap_lay.addWidget(self.audio_bar)
+        self._audio_bar_wrap.hide()
+        ed_lay.addWidget(self._audio_bar_wrap)
 
         # Pannello Backlinks compatto (Note collegate / citazioni [[Wikilink]])
         self.backlinks_bar = QFrame()
@@ -3237,14 +3300,19 @@ class EditorPane(QWidget):
         else:
             pad_x = base_pad
         if hasattr(self, "_header_vbox"):
-            self._header_vbox.setContentsMargins(pad_x, 12, pad_x, 0)
+            self._header_vbox.setContentsMargins(pad_x, 4, pad_x, 0)
+        if hasattr(self, "_live_bar_wrap_lay"):
+            self._live_bar_wrap_lay.setContentsMargins(pad_x, 4, pad_x, 2)
+        if hasattr(self, "_audio_bar_wrap_lay"):
+            side_x = max(12, min(24, pad_x))
+            self._audio_bar_wrap_lay.setContentsMargins(side_x, 6, side_x, 10)
         if hasattr(self, "editor_body"):
             tl_vis = hasattr(self, "sbobina_timeline") and self.sbobina_timeline.isVisible()
             if tl_vis:
                 ed_left = 12 if self._full_width_mode else max(12, pad_x - 74)
             else:
                 ed_left = pad_x
-            self.editor_body.setViewportMargins(ed_left, 4, pad_x, 14)
+            self.editor_body.setViewportMargins(ed_left, 2, pad_x, 14)
 
     def _on_sbobina_timeline_toggled(self, enabled: bool):
         self._timeline_user_enabled = bool(enabled)
@@ -3337,6 +3405,39 @@ class EditorPane(QWidget):
                 return True
         return False
 
+    def eventFilter(self, watched, event):
+        if watched is getattr(self, "audio_bar", None):
+            et = event.type()
+            if et in (QEvent.Type.Show, QEvent.Type.ShowToParent):
+                self._audio_bar_wrap.setVisible(True)
+            elif et in (QEvent.Type.Hide, QEvent.Type.HideToParent):
+                self._audio_bar_wrap.setVisible(False)
+        return super().eventFilter(watched, event)
+
+    def set_recording_target(self, tab_id: Optional[str], note_id: Optional[int] = None):
+        """Associa la sessione di registrazione live a una scheda/nota specifica."""
+        self._recording_tab_id = tab_id or None
+        self._recording_note_id = int(note_id) if note_id is not None else None
+        self.tab_bar_widget.set_recording_tab_id(self._recording_tab_id)
+        self.tab_bar_widget.sync_tabs(self.tabs, self.current_tab_index)
+        self._sync_live_recording_indicators()
+
+    def _sync_live_recording_indicators(self):
+        active = self.active_tab()
+        is_rec_tab = bool(
+            self._recording_tab_id
+            and active is not None
+            and active.tab_id == self._recording_tab_id
+        )
+        if hasattr(self, "_live_bar_wrap"):
+            self._live_bar_wrap.setVisible(is_rec_tab)
+        if hasattr(self, "live_record_bar"):
+            self.live_record_bar.setVisible(is_rec_tab)
+        if hasattr(self, "editor_rec_dot"):
+            self.editor_rec_dot.setVisible(is_rec_tab)
+        if hasattr(self, "editor_body"):
+            self.editor_body.set_live_session_active(is_rec_tab)
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._sync_reading_column_margins()
@@ -3416,6 +3517,8 @@ class EditorPane(QWidget):
             self.editor_title.set_dark_mode(is_dark)
         if hasattr(self, "btn_auto_title"):
             self.btn_auto_title.setIcon(get_icon("magic", theme_key=theme_key, role="accent", size=14))
+        if hasattr(self, "btn_note_meta"):
+            self.btn_note_meta.setIcon(get_icon("sliders", theme_key=theme_key, role="subtitle", size=13))
         if hasattr(self, "_trash_banner_lbl"):
             col_tr = "#FCA5A5" if is_dark else "#B91C1C"
             self._trash_banner_lbl.setStyleSheet(
@@ -3537,7 +3640,8 @@ class EditorPane(QWidget):
                 return
 
         cur = self.active_tab()
-        if not in_new_tab and cur is not None and (not cur.is_dirty or cur.is_new_empty):
+        is_rec_cur = bool(cur is not None and self._recording_tab_id and cur.tab_id == self._recording_tab_id)
+        if not in_new_tab and cur is not None and not is_rec_cur and (not cur.is_dirty or cur.is_new_empty):
             # Sostituisci la scheda corrente se non modificata
             self.tabs[self.current_tab_index] = ctx
             self.tab_bar_widget.sync_tabs(self.tabs, self.current_tab_index)
@@ -3553,16 +3657,15 @@ class EditorPane(QWidget):
 
     def _on_new_tab_button_clicked(self):
         cur = self.active_tab()
-        subject = cur.subject if (cur is not None and cur.workspace_type == "local" and cur.subject) else "Generale"
         profile = cur.profile if (cur is not None and cur.profile) else "Alessandro"
-        self.open_new_empty_tab(subject=subject, topic="Generale", profile=profile)
+        self.open_new_empty_tab(subject="", topic="", profile=profile)
 
-    def open_new_empty_tab(self, subject: str = "Generale", topic: str = "Generale", profile: str = "Alessandro"):
+    def open_new_empty_tab(self, subject: str = "", topic: str = "", profile: str = "Alessandro"):
         ctx = TabContext(
             workspace_type="local",
             note_id=None,
-            subject=subject or "Generale",
-            topic=topic or "Generale",
+            subject=subject or "",
+            topic=topic or "",
             profile=profile or "Alessandro",
             title="Nuova nota",
             content_markdown="",
@@ -3663,6 +3766,14 @@ class EditorPane(QWidget):
             self._capture_current_tab_state()
         tab = self.tabs[idx]
 
+        if self._recording_tab_id and tab.tab_id == self._recording_tab_id:
+            QMessageBox.information(
+                self,
+                "Registrazione in corso",
+                "Ferma prima la registrazione live (Stop & Salva) prima di chiudere questa scheda.",
+            )
+            return
+
         if tab.is_dirty and tab.workspace_type == "group":
             ans = QMessageBox.question(
                 self,
@@ -3745,6 +3856,7 @@ class EditorPane(QWidget):
         self.breadcrumb.update_from_tab(tab)
         self.set_active_pane(self._is_active_pane)
         self._sync_reading_column_margins()
+        self._sync_live_recording_indicators()
         if tab.workspace_type == "board":
             self.stack.setCurrentIndex(1)
             return
@@ -3781,8 +3893,8 @@ class EditorPane(QWidget):
                 self.editor_title.setText("")
             else:
                 self.editor_title.setText(tab.title or "")
-            self.editor_subject.setText(tab.subject or "Generale")
-            self.editor_topic.setText(tab.topic or "Generale")
+            self.editor_subject.setText(tab.subject or "")
+            self.editor_topic.setText(tab.topic or "")
             self._sync_topic_chip_visibility()
             idx_t = self.editor_type.findText((tab.note_type or "appunto").lower(), Qt.MatchFlag.MatchFixedString)
             if idx_t >= 0:
@@ -4020,8 +4132,8 @@ class EditorPane(QWidget):
 
         title = raw_title or "Appunto senza titolo"
         prof = self.editor_profile.currentText().strip() or "Alessandro"
-        subj = self.editor_subject.text().strip() or "Generale"
-        top = self.editor_topic.text().strip() or "Generale"
+        subj = self.editor_subject.text().strip()
+        top = self.editor_topic.text().strip()
         ntype = self.editor_type.currentText().strip() or "appunto"
 
         if self._autosave_thread_cls is None:

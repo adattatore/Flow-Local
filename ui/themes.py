@@ -3105,7 +3105,7 @@ QFrame#AudioSyncBar {{
     background-color: {p['surface_soft']};
     {p['top_box_border_qss']}
     border-radius: {p['btn_radius']};
-    margin-top: 8px;
+    margin: 0px;
 }}
 QPushButton#AudioSyncPlayBtn {{
     background-color: {p.get('accent') or p.get('nav_checked_border') or '#6366F1'};
@@ -3115,26 +3115,37 @@ QPushButton#AudioSyncPlayBtn {{
     font-size: 12px;
     font-weight: 700;
     padding: 0px;
+    margin: 0px;
+    min-width: 30px;
+    max-width: 30px;
+    min-height: 30px;
+    max-height: 30px;
 }}
 QPushButton#AudioSyncPlayBtn:hover {{
     background-color: {p['nav_checked_border']};
 }}
-QPushButton#AudioSyncJumpBtn, QPushButton#AudioSyncSpeedBtn {{
+QPushButton#AudioSyncJumpBtn, QPushButton#AudioSyncSpeedBtn, QPushButton#AudioSyncTimelineBtn {{
     background-color: {p['pill_bg']};
     {p['pill_border_qss']}
     border-radius: {p['small_radius']};
     color: {p['text']};
     font-size: 11px;
     font-weight: 600;
-    padding: 0 8px;
-    min-height: 26px;
-    max-height: 26px;
+    padding: 0 10px;
+    margin: 0px;
+    min-height: 28px;
+    max-height: 28px;
 }}
-QPushButton#AudioSyncJumpBtn:hover, QPushButton#AudioSyncSpeedBtn:hover {{
+QPushButton#AudioSyncJumpBtn:hover, QPushButton#AudioSyncSpeedBtn:hover, QPushButton#AudioSyncTimelineBtn:hover {{
     {p['pill_hover_qss']}
 }}
-QPushButton#AudioSyncJumpBtn:pressed, QPushButton#AudioSyncSpeedBtn:pressed {{
+QPushButton#AudioSyncJumpBtn:pressed, QPushButton#AudioSyncSpeedBtn:pressed, QPushButton#AudioSyncTimelineBtn:pressed {{
     {p['pill_pressed_qss']}
+}}
+QPushButton#AudioSyncTimelineBtn:checked {{
+    background-color: {p.get('nav_checked_bg') or p['pill_bg']};
+    border: 1px solid {p.get('accent') or p.get('nav_checked_border') or '#6366F1'};
+    color: {p['text']};
 }}
 QLabel#AudioSyncTimeLabel {{
     background-color: transparent;

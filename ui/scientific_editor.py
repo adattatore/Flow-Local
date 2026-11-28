@@ -2413,10 +2413,24 @@ class DictationGhostLineEdit(QLineEdit):
         self._ghost_dismissed = False
         self.update()
 
+    def setText(self, text: str):
+        super().setText(text)
+        self.setCursorPosition(0)
+        self.setToolTip((text or "").strip())
+
     def focusInEvent(self, event):
         self._ghost_dismissed = False
         super().focusInEvent(event)
         self.update()
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        self.setCursorPosition(0)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if not self.hasFocus():
+            self.setCursorPosition(0)
 
     def paintEvent(self, event):
         super().paintEvent(event)

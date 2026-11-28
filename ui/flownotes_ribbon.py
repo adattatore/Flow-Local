@@ -124,7 +124,7 @@ class _ActivePageStackedWidget(QStackedWidget):
 class FlowNotesRibbonWidget(QWidget):
     """
     Ribbon Word Fluent per FlowNotes:
-    - Tab Bar superiore: Edita | Inserisci | Gruppo | Studio | Whis (+ chevron collasso)
+    - Tab Bar superiore: Edita | Inserisci | Audio | Visualizza | Gruppo | Whis (+ chevron collasso)
     - Card arrotondata flottante con gruppi nominati e controlli grandi/compatti.
     """
 
@@ -174,12 +174,14 @@ class FlowNotesRibbonWidget(QWidget):
     deleteNoteRequested = pyqtSignal()
     sendToFriendRequested = pyqtSignal()
 
-    # Tab Studio
+    # Tab Audio & Visualizza
     studioViewToggled = pyqtSignal(bool)
     rsvpRequested = pyqtSignal()
     flashcardsRequested = pyqtSignal()
     timestampMarkerRequested = pyqtSignal()
     liveRecordRequested = pyqtSignal()
+    renameSpeakersRequested = pyqtSignal()
+    exportAudioRequested = pyqtSignal()
     splitViewRequested = pyqtSignal()
     sendToSplitRequested = pyqtSignal()
     sideDocumentRequested = pyqtSignal()
@@ -194,7 +196,7 @@ class FlowNotesRibbonWidget(QWidget):
     sbobinaRequested = pyqtSignal()
     importSlideRequested = pyqtSignal()
 
-    TAB_NAMES: Tuple[str, ...] = ("Edita", "Inserisci", "Gruppo", "Studio", "Whis")
+    TAB_NAMES: Tuple[str, ...] = ("Edita", "Inserisci", "Audio", "Visualizza", "Gruppo", "Whis")
     _CARD_HEIGHT: int = 92
 
     def __init__(
@@ -331,8 +333,9 @@ class FlowNotesRibbonWidget(QWidget):
 
         self._build_edita_tab()
         self._build_inserisci_tab()
+        self._build_audio_tab()
+        self._build_visualizza_tab()
         self._build_gruppo_tab()
-        self._build_studio_tab()
         self._build_whis_tab()
 
         self.stack.setCurrentIndex(0)
@@ -447,7 +450,7 @@ class FlowNotesRibbonWidget(QWidget):
         return tile
 
     # -----------------------------------------------------------------
-    # COSTRUZIONE 5 TAB WORD FLUENT
+    # COSTRUZIONE 6 TAB WORD FLUENT
     # -----------------------------------------------------------------
     def _build_edita_tab(self):
         _, page_lay = self._new_page()
@@ -717,6 +720,14 @@ class FlowNotesRibbonWidget(QWidget):
         self.btn_status.setMinimumWidth(78)
         self.btn_status.clicked.connect(self._open_status_menu)
 
+        self.btn_favorite = self._make_large_btn(
+            "Preferito",
+            "star",
+            "Aggiungi o rimuovi questa nota dai Preferiti",
+            checkable=True,
+        )
+        self.btn_favorite.clicked.connect(self.favoriteToggled.emit)
+
         self.btn_history = self._make_large_btn(
             "Cronologia",
             "clock",
@@ -742,57 +753,60 @@ class FlowNotesRibbonWidget(QWidget):
         )
         self.btn_delete.clicked.connect(self.deleteNoteRequested.emit)
 
-        for b in (self.btn_status, self.btn_history, self.btn_export, self.btn_delete):
+        for b in (self.btn_status, self.btn_favorite, self.btn_history, self.btn_export, self.btn_delete):
             grp_state.body_layout.addWidget(b)
         page_lay.addWidget(grp_state)
         page_lay.addStretch(1)
 
-    def _build_studio_tab(self):
+    def _build_audio_tab(self):
         _, page_lay = self._new_page()
 
-        grp_learn = _RibbonGroupWidget("Apprendimento", self.ribbon_card)
-        self.btn_studio_view = self._make_large_btn(
-            "Vista Studio",
-            "book",
-            "Alterna editor e Vista Studio impaginata (Ctrl+E)",
-            checkable=True,
-        )
-        self.btn_studio_view.setMinimumWidth(74)
-        self.btn_studio_view.clicked.connect(lambda chk: self.studioViewToggled.emit(bool(chk)))
-
-        self.btn_rsvp = self._make_large_btn("RSVP", "lightning", "Lettura veloce RSVP (Alt+R)")
-        self.btn_rsvp.clicked.connect(self.rsvpRequested.emit)
-
-        self.btn_flashcards = self._make_large_btn("Flashcard", "cards", "Estrai flashcard d'esame da questa nota")
-        self.btn_flashcards.setMinimumWidth(62)
-        self.btn_flashcards.clicked.connect(self.flashcardsRequested.emit)
-
-        for b in (self.btn_studio_view, self.btn_rsvp, self.btn_flashcards):
-            grp_learn.body_layout.addWidget(b)
-        page_lay.addWidget(grp_learn)
-        self._add_group_divider(page_lay)
-
-        grp_audio = _RibbonGroupWidget("Audio & Sbobina", self.ribbon_card)
-        self.btn_sbobina = self._make_large_btn("Sbobina", "mic", "Sbobina un file audio o una lezione")
-        self.btn_sbobina.clicked.connect(self.sbobinaRequested.emit)
-
+        grp_rec = _RibbonGroupWidget("Registrazione", self.ribbon_card)
         self.btn_live_record = self._make_large_btn(
             "Registra Live",
             "desktop",
-            "Registra l'audio del PC in diretta (WASAPI) con trascrizione editabile sul momento",
+            "Registra l'audio del PC o di una singola app in diretta con trascrizione live",
             checkable=True,
         )
         self.btn_live_record.setMinimumWidth(78)
         self.btn_live_record.clicked.connect(self.liveRecordRequested.emit)
 
+        self.btn_sbobina = self._make_large_btn("Sbobina", "mic", "Sbobina un file audio o una lezione")
+        self.btn_sbobina.clicked.connect(self.sbobinaRequested.emit)
+
         self.btn_marker = self._make_large_btn("Marcatore", "clock", "Inserisci marcatore audio [HH:MM:SS]")
         self.btn_marker.setMinimumWidth(66)
         self.btn_marker.clicked.connect(self.timestampMarkerRequested.emit)
 
-        for b in (self.btn_sbobina, self.btn_live_record, self.btn_marker):
-            grp_audio.body_layout.addWidget(b)
-        page_lay.addWidget(grp_audio)
+        for b in (self.btn_live_record, self.btn_sbobina, self.btn_marker):
+            grp_rec.body_layout.addWidget(b)
+        page_lay.addWidget(grp_rec)
         self._add_group_divider(page_lay)
+
+        grp_trans = _RibbonGroupWidget("Trascrizione & File", self.ribbon_card)
+        self.btn_rename_speakers = self._make_large_btn(
+            "Parlanti",
+            "users",
+            "Rinomina un parlante in tutte le sue occorrenze nella nota",
+        )
+        self.btn_rename_speakers.setMinimumWidth(64)
+        self.btn_rename_speakers.clicked.connect(self.renameSpeakersRequested.emit)
+
+        self.btn_export_audio = self._make_large_btn(
+            "Esporta Audio",
+            "download",
+            "Esporta una copia locale del file audio della sbobina",
+        )
+        self.btn_export_audio.setMinimumWidth(78)
+        self.btn_export_audio.clicked.connect(self.exportAudioRequested.emit)
+
+        for b in (self.btn_rename_speakers, self.btn_export_audio):
+            grp_trans.body_layout.addWidget(b)
+        page_lay.addWidget(grp_trans)
+        page_lay.addStretch(1)
+
+    def _build_visualizza_tab(self):
+        _, page_lay = self._new_page()
 
         grp_ws = _RibbonGroupWidget("Workspace", self.ribbon_card)
         self.btn_split_view = self._make_large_btn(
@@ -821,14 +835,6 @@ class FlowNotesRibbonWidget(QWidget):
         self.btn_side_doc.setMinimumWidth(70)
         self.btn_side_doc.clicked.connect(self.sideDocumentRequested.emit)
 
-        self.btn_focus = self._make_large_btn(
-            "Focus",
-            "expand",
-            "Nascondi sidebar per scrittura senza distrazioni",
-            checkable=True,
-        )
-        self.btn_focus.clicked.connect(self.focusModeRequested.emit)
-
         self.btn_full_width = self._make_large_btn(
             "Centrato",
             "split_h",
@@ -838,17 +844,35 @@ class FlowNotesRibbonWidget(QWidget):
         self.btn_full_width.setMinimumWidth(62)
         self.btn_full_width.clicked.connect(self._on_prose_width_toggled)
 
-        self.btn_favorite = self._make_large_btn(
-            "Preferito",
-            "star",
-            "Aggiungi o rimuovi questa nota dai Preferiti",
+        self.btn_focus = self._make_large_btn(
+            "Focus",
+            "expand",
+            "Nascondi sidebar per scrittura senza distrazioni",
             checkable=True,
         )
-        self.btn_favorite.clicked.connect(self.favoriteToggled.emit)
+        self.btn_focus.clicked.connect(self.focusModeRequested.emit)
 
-        for b in (self.btn_split_view, self.btn_send_split, self.btn_side_doc, self.btn_focus, self.btn_full_width, self.btn_favorite):
+        for b in (self.btn_split_view, self.btn_send_split, self.btn_side_doc, self.btn_full_width, self.btn_focus):
             grp_ws.body_layout.addWidget(b)
         page_lay.addWidget(grp_ws)
+        self._add_group_divider(page_lay)
+
+        grp_read = _RibbonGroupWidget("Lettura", self.ribbon_card)
+        self.btn_studio_view = self._make_large_btn(
+            "Vista Studio",
+            "book",
+            "Alterna editor e Vista Studio impaginata (Ctrl+E)",
+            checkable=True,
+        )
+        self.btn_studio_view.setMinimumWidth(74)
+        self.btn_studio_view.clicked.connect(lambda chk: self.studioViewToggled.emit(bool(chk)))
+
+        self.btn_rsvp = self._make_large_btn("RSVP", "lightning", "Lettura veloce RSVP (Alt+R)")
+        self.btn_rsvp.clicked.connect(self.rsvpRequested.emit)
+
+        for b in (self.btn_studio_view, self.btn_rsvp):
+            grp_read.body_layout.addWidget(b)
+        page_lay.addWidget(grp_read)
         page_lay.addStretch(1)
 
     def _build_whis_tab(self):
@@ -872,11 +896,11 @@ class FlowNotesRibbonWidget(QWidget):
         b_fix.setMinimumWidth(70)
         b_fix.clicked.connect(self.aiCorrectSelectionRequested.emit)
 
-        b_fc = self._make_large_btn("Flashcard AI", "cards", "Genera flashcard di ripasso con AI")
-        b_fc.setMinimumWidth(74)
-        b_fc.clicked.connect(self.flashcardsRequested.emit)
+        self.btn_flashcards = self._make_large_btn("Flashcard AI", "cards", "Genera flashcard di ripasso con AI")
+        self.btn_flashcards.setMinimumWidth(74)
+        self.btn_flashcards.clicked.connect(self.flashcardsRequested.emit)
 
-        for b in (b_ask, b_sum, b_fix, b_fc):
+        for b in (b_ask, b_sum, b_fix, self.btn_flashcards):
             grp_whis.body_layout.addWidget(b)
         page_lay.addWidget(grp_whis)
         self._add_group_divider(page_lay)
@@ -1400,8 +1424,9 @@ class FlowNotesRibbonWidget(QWidget):
 
         h_pad = 7 if (self.width() > 0 and self.width() < 500) else 11
         for idx, btn in enumerate(self.tab_buttons):
-            tab_accent = self._active_group_color if (idx == 2 and self._active_group_color) else accent
-            if idx == 2 and self._active_group_color:
+            is_gruppo = (idx < len(self.TAB_NAMES) and self.TAB_NAMES[idx] == "Gruppo")
+            tab_accent = self._active_group_color if (is_gruppo and self._active_group_color) else accent
+            if is_gruppo and self._active_group_color:
                 btn.setIcon(_make_swatch_icon(self._active_group_color, 8, self._is_dark))
                 btn.setIconSize(QSize(8, 8))
             else:

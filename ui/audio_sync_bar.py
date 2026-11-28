@@ -49,7 +49,7 @@ class AudioSyncBar(QFrame):
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
         self.setObjectName("AudioSyncBar")
-        self.setFixedHeight(44)
+        self.setFixedHeight(46)
 
         self._audio_path: str = ""
         self._duration_ms: int = 0
@@ -67,7 +67,7 @@ class AudioSyncBar(QFrame):
 
     def _build_ui(self):
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(12, 6, 12, 6)
+        layout.setContentsMargins(12, 7, 12, 7)
         layout.setSpacing(8)
 
         self.play_btn = QPushButton("▶", self)
@@ -76,23 +76,23 @@ class AudioSyncBar(QFrame):
         self.play_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.play_btn.setToolTip("Play / Pausa (Ctrl+Spazio nell'editor)")
         self.play_btn.clicked.connect(self.toggle_play_pause)
-        layout.addWidget(self.play_btn)
+        layout.addWidget(self.play_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.back_10_btn = QPushButton("-10s", self)
         self.back_10_btn.setObjectName("AudioSyncJumpBtn")
-        self.back_10_btn.setFixedHeight(26)
+        self.back_10_btn.setFixedHeight(28)
         self.back_10_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.back_10_btn.setToolTip("Indietro di 10 secondi")
         self.back_10_btn.clicked.connect(lambda: self.jump_seconds(-10))
-        layout.addWidget(self.back_10_btn)
+        layout.addWidget(self.back_10_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.fwd_10_btn = QPushButton("+10s", self)
         self.fwd_10_btn.setObjectName("AudioSyncJumpBtn")
-        self.fwd_10_btn.setFixedHeight(26)
+        self.fwd_10_btn.setFixedHeight(28)
         self.fwd_10_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.fwd_10_btn.setToolTip("Avanti di 10 secondi")
         self.fwd_10_btn.clicked.connect(lambda: self.jump_seconds(10))
-        layout.addWidget(self.fwd_10_btn)
+        layout.addWidget(self.fwd_10_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.slider = QSlider(Qt.Orientation.Horizontal, self)
         self.slider.setObjectName("AudioSyncSlider")
@@ -101,49 +101,49 @@ class AudioSyncBar(QFrame):
         self.slider.sliderPressed.connect(self._on_slider_pressed)
         self.slider.sliderMoved.connect(self._on_slider_moved)
         self.slider.sliderReleased.connect(self._on_slider_released)
-        layout.addWidget(self.slider, 1)
+        layout.addWidget(self.slider, 1, Qt.AlignmentFlag.AlignVCenter)
 
         self.time_label = QLabel("00:00 / 00:00", self)
         self.time_label.setObjectName("AudioSyncTimeLabel")
         self.time_label.setMinimumWidth(92)
         self.time_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        layout.addWidget(self.time_label)
+        layout.addWidget(self.time_label, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.speed_btn = QPushButton("1.0x", self)
         self.speed_btn.setObjectName("AudioSyncSpeedBtn")
-        self.speed_btn.setFixedHeight(26)
+        self.speed_btn.setFixedHeight(28)
         self.speed_btn.setMinimumWidth(46)
         self.speed_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.speed_btn.setToolTip("Cambia velocità di riproduzione (1.0x → 1.25x → 1.5x → 2.0x)")
         self.speed_btn.clicked.connect(self.cycle_speed)
-        layout.addWidget(self.speed_btn)
+        layout.addWidget(self.speed_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.timeline_btn = QPushButton("Timeline", self)
         self.timeline_btn.setObjectName("AudioSyncTimelineBtn")
         self.timeline_btn.setCheckable(True)
         self.timeline_btn.setChecked(True)
-        self.timeline_btn.setFixedHeight(26)
-        self.timeline_btn.setMinimumWidth(64)
+        self.timeline_btn.setFixedHeight(28)
+        self.timeline_btn.setMinimumWidth(68)
         self.timeline_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.timeline_btn.setToolTip("Mostra o nascondi la timeline verticale sincronizzata della sbobina")
         self.timeline_btn.toggled.connect(self.timelineToggled.emit)
-        layout.addWidget(self.timeline_btn)
+        layout.addWidget(self.timeline_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.speakers_btn = QPushButton("Parlanti", self)
         self.speakers_btn.setObjectName("AudioSyncTimelineBtn")
-        self.speakers_btn.setFixedHeight(26)
+        self.speakers_btn.setFixedHeight(28)
         self.speakers_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.speakers_btn.setToolTip("Rinomina un parlante in tutte le sue occorrenze nella nota")
         self.speakers_btn.clicked.connect(self.renameSpeakersRequested.emit)
-        layout.addWidget(self.speakers_btn)
+        layout.addWidget(self.speakers_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.download_btn = QPushButton("Salva Audio", self)
         self.download_btn.setObjectName("AudioSyncJumpBtn")
-        self.download_btn.setFixedHeight(26)
+        self.download_btn.setFixedHeight(28)
         self.download_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.download_btn.setToolTip("Esporta una copia locale del file audio di questa registrazione")
         self.download_btn.clicked.connect(self._on_download_audio_clicked)
-        layout.addWidget(self.download_btn)
+        layout.addWidget(self.download_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
     @property
     def player(self) -> QMediaPlayer:

@@ -38,6 +38,179 @@ LIVE_SAMPLE_RATE = 16000
 SOURCE_SYSTEM = "system"
 SOURCE_SYSTEM_MIC = "system_mic"
 SOURCE_MIC = "mic"
+SOURCE_APP = "app"
+
+_IGNORED_WINDOW_EXES = frozenset({
+    "textinputhost.exe",
+    "shellexperiencehost.exe",
+    "searchhost.exe",
+    "startmenuexperiencehost.exe",
+    "lockapp.exe",
+    "systemsettings.exe",
+    "nvidia overlay.exe",
+})
+
+_FRIENDLY_APP_NAMES = {
+    "chrome.exe": "Google Chrome",
+    "msedge.exe": "Microsoft Edge",
+    "brave.exe": "Brave",
+    "firefox.exe": "Firefox",
+    "opera.exe": "Opera",
+    "vivaldi.exe": "Vivaldi",
+    "teams.exe": "Microsoft Teams",
+    "ms-teams.exe": "Microsoft Teams",
+    "zoom.exe": "Zoom",
+    "discord.exe": "Discord",
+    "spotify.exe": "Spotify",
+    "vlc.exe": "VLC",
+    "obs64.exe": "OBS Studio",
+    "slack.exe": "Slack",
+    "telegram.exe": "Telegram",
+    "whatsapp.exe": "WhatsApp",
+    "code.exe": "VS Code",
+    "Acrobat.exe": "Adobe Acrobat",
+}
+
+
+def _resolve_root_process(pid: int) -> Optional[Tuple[int, str]]:
+    """Risale l'albero dei processi con lo stesso eseguibile per catturare l'intero Process Tree."""
+    try:
+        import psutil
+
+        proc = psutil.Process(int(pid))
+        exe = (proc.name() or "").strip()
+        if not exe:
+            return None
+        exe_low = exe.lower()
+        root = proc
+        for _ in range(10):
+            parent = root.parent()
+            if parent is None:
+                break
+            if (parent.name() or "").strip().lower() != exe_low:
+                break
+            root = parent
+        return int(root.pid), exe
+    except Exception:
+        return None
+
+
+def _friendly_app_label(exe: str) -> str:
+    clean = (exe or "").strip()
+    if not clean:
+        return "Applicazione"
+    low = clean.lower()
+    if low in _FRIENDLY_APP_NAMES:
+        return _FRIENDLY_APP_NAMES[low]
+    for k, v in _FRIENDLY_APP_NAMES.items():
+        if k.lower() == low:
+            return v
+    stem = os.path.splitext(clean)[0].replace("_", " ").replace("-", " ").strip()
+    return stem.title() if stem else clean
+
+
+def list_capturable_audio_apps() -> List[Dict[str, Any]]:
+    """
+    Elenca le finestre/applicazioni catturabili stile Discord (WASAPI Process Loopback):
+    ordina prima le app che stanno riproducendo audio attivo nelle sessioni Windows.
+    """
+    if os.name != "nt":
+        return []
+
+    active_audio_pids: set[int] = set()
+    session_apps: Dict[Tuple[str, int], str] = {}
+    try:
+        from pycaw.pycaw import AudioUtilities
+
+        for sess in AudioUtilities.GetAllSessions() or []:
+            proc = getattr(sess, "Process", None)
+            if proc is None:
+                continue
+            spid = int(getattr(proc, "pid", 0) or 0)
+            if not spid or spid == os.getpid():
+                continue
+            resolved = _resolve_root_process(spid)
+            if not resolved:
+                continue
+            rpid, exe = resolved
+            if exe.lower() in _IGNORED_WINDOW_EXES:
+                continue
+            is_active = (int(getattr(sess, "State", 0) or 0) == 1)
+            if is_active:
+                active_audio_pids.add(rpid)
+            dname = (getattr(sess, "DisplayName", "") or "").strip()
+            session_apps.setdefault((exe.lower(), rpid), dname or "Sessione audio attiva")
+    except Exception:
+        pass
+
+    apps_map: Dict[Tuple[str, int], Dict[str, Any]] = {}
+    try:
+        import ctypes.wintypes as wt
+
+        user32 = ctypes.windll.user32
+        enum_proc_t = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+        own_pid = os.getpid()
+
+        def _enum_cb(hwnd, _lparam):
+            try:
+                if not user32.IsWindowVisible(hwnd):
+                    return True
+                tlen = user32.GetWindowTextLengthW(hwnd)
+                if tlen <= 0:
+                    return True
+                buf = ctypes.create_unicode_buffer(tlen + 1)
+                user32.GetWindowTextW(hwnd, buf, tlen + 1)
+                title = (buf.value or "").strip()
+                if not title:
+                    return True
+                pid_val = wt.DWORD(0)
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid_val))
+                wpid = int(pid_val.value or 0)
+                if not wpid or wpid == own_pid:
+                    return True
+                resolved = _resolve_root_process(wpid)
+                if not resolved:
+                    return True
+                rpid, exe = resolved
+                exe_low = exe.lower()
+                if exe_low in _IGNORED_WINDOW_EXES:
+                    return True
+                if exe_low == "explorer.exe" and title.lower() == "program manager":
+                    return True
+                if exe_low == "applicationframehost.exe" and len(title) < 2:
+                    return True
+                key = (exe_low, rpid)
+                if key not in apps_map:
+                    apps_map[key] = {
+                        "pid": rpid,
+                        "exe": exe,
+                        "app_name": _friendly_app_label(exe),
+                        "window_title": title,
+                        "has_audio": (rpid in active_audio_pids),
+                    }
+            except Exception:
+                pass
+            return True
+
+        user32.EnumWindows(enum_proc_t(_enum_cb), 0)
+    except Exception:
+        pass
+
+    for (exe_low, rpid), dname in session_apps.items():
+        key = (exe_low, rpid)
+        if key not in apps_map and rpid in active_audio_pids:
+            exe = f"{exe_low}"
+            apps_map[key] = {
+                "pid": rpid,
+                "exe": exe,
+                "app_name": _friendly_app_label(exe),
+                "window_title": dname,
+                "has_audio": True,
+            }
+
+    results = list(apps_map.values())
+    results.sort(key=lambda item: (not bool(item.get("has_audio")), str(item.get("app_name") or "").lower()))
+    return results
 
 
 def format_live_timestamp(ms: int) -> str:
@@ -451,6 +624,232 @@ class _WasapiLoopbackCapture:
                 pass
 
 
+class _WasapiProcessLoopbackCapture:
+    """Cattura isolata dell'audio di una singola applicazione (Windows 10 2004+ / 11 Process Loopback)."""
+
+    def __init__(
+        self,
+        on_audio: Callable[[np.ndarray], None],
+        on_error: Callable[[str], None],
+        target_pid: int,
+    ):
+        self._on_audio = on_audio
+        self._on_error = on_error
+        self._target_pid = int(target_pid)
+        self._stop_ev = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+
+    def start(self):
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop_ev.clear()
+        self._thread = threading.Thread(
+            target=self._run,
+            daemon=True,
+            name=f"FlowLocalProcessLoopback-{self._target_pid}",
+        )
+        self._thread.start()
+
+    def stop(self, timeout: float = 2.0):
+        self._stop_ev.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=timeout)
+        self._thread = None
+
+    def _run(self):
+        import sys
+        import comtypes
+        from comtypes import COMObject, COMMETHOD, GUID, HRESULT, IUnknown
+        from ctypes import Structure, byref, c_uint16, c_void_p, c_wchar_p, sizeof
+        from pycaw.api.audioclient import IAudioClient
+        from pycaw.api.audioclient.depend import WAVEFORMATEX
+
+        if os.name != "nt" or sys.getwindowsversion().build < 19041:
+            self._on_error("La cattura per singola applicazione richiede Windows 10 (2004+) o Windows 11.")
+            return
+
+        class AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS(Structure):
+            _fields_ = [
+                ("TargetProcessId", c_uint32),
+                ("ProcessLoopbackMode", c_uint32),
+            ]
+
+        class AUDIOCLIENT_ACTIVATION_PARAMS(Structure):
+            _fields_ = [
+                ("ActivationType", c_uint32),
+                ("ProcessLoopbackParams", AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS),
+            ]
+
+        class BLOB(Structure):
+            _fields_ = [
+                ("cbSize", c_uint32),
+                ("pBlobData", c_void_p),
+            ]
+
+        class PROPVARIANT(Structure):
+            _fields_ = [
+                ("vt", c_uint16),
+                ("r1", c_uint16),
+                ("r2", c_uint16),
+                ("r3", c_uint16),
+                ("blob", BLOB),
+            ]
+
+        class IActivateAudioInterfaceAsyncOperation(IUnknown):
+            _iid_ = GUID("{72A22D78-CDE4-431D-B8CC-843A71199B6D}")
+            _methods_ = [
+                COMMETHOD(
+                    [],
+                    HRESULT,
+                    "GetActivateResult",
+                    (["out"], POINTER(HRESULT), "activateResult"),
+                    (["out"], POINTER(POINTER(IUnknown)), "activatedInterface"),
+                ),
+            ]
+
+        class IActivateAudioInterfaceCompletionHandler(IUnknown):
+            _iid_ = GUID("{41D949AB-9862-444A-80F6-C261334DA5EB}")
+            _methods_ = [
+                COMMETHOD(
+                    [],
+                    HRESULT,
+                    "ActivateCompleted",
+                    (["in"], POINTER(IActivateAudioInterfaceAsyncOperation), "activateOperation"),
+                ),
+            ]
+
+        class IAgileObject(IUnknown):
+            _iid_ = GUID("{94EA2B94-E9CC-49E0-C0FF-EE64CA8F5B90}")
+            _methods_ = []
+
+        class IAudioCaptureClient(IUnknown):
+            _iid_ = GUID("{C8ADBD64-E71E-48a0-A4DE-185C395CD317}")
+            _methods_ = [
+                COMMETHOD(
+                    [],
+                    HRESULT,
+                    "GetBuffer",
+                    (["out"], POINTER(POINTER(c_ubyte)), "ppData"),
+                    (["out"], POINTER(c_uint32), "pNumFramesToRead"),
+                    (["out"], POINTER(c_uint32), "pdwFlags"),
+                    (["out"], POINTER(c_uint64), "pu64DevicePosition"),
+                    (["out"], POINTER(c_uint64), "pu64QPCPosition"),
+                ),
+                COMMETHOD([], HRESULT, "ReleaseBuffer", (["in"], c_uint32, "NumFramesRead")),
+                COMMETHOD([], HRESULT, "GetNextPacketSize", (["out"], POINTER(c_uint32), "pNumFramesInNextPacket")),
+            ]
+
+        ac = None
+        comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
+        try:
+            done_ev = threading.Event()
+            res_box: Dict[str, Any] = {}
+
+            class _ActivationHandler(COMObject):
+                _com_interfaces_ = [IActivateAudioInterfaceCompletionHandler, IAgileObject]
+
+                def IActivateAudioInterfaceCompletionHandler_ActivateCompleted(self, this, op):
+                    _ = this
+                    try:
+                        act_hr, unk = op.GetActivateResult()
+                        res_box["hr"] = int(act_hr)
+                        res_box["unk"] = unk
+                    except Exception as exc:
+                        res_box["err"] = str(exc)
+                    done_ev.set()
+                    return 0
+
+            params = AUDIOCLIENT_ACTIVATION_PARAMS(
+                1,  # AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK
+                AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS(self._target_pid, 0),  # INCLUDE_TARGET_PROCESS_TREE
+            )
+            pv = PROPVARIANT(65, 0, 0, 0, BLOB(sizeof(params), ctypes.addressof(params)))
+
+            mmdevapi = ctypes.WinDLL("Mmdevapi.dll")
+            activate_fn = mmdevapi.ActivateAudioInterfaceAsync
+            activate_fn.argtypes = [
+                c_wchar_p,
+                POINTER(GUID),
+                POINTER(PROPVARIANT),
+                POINTER(IActivateAudioInterfaceCompletionHandler),
+                POINTER(POINTER(IActivateAudioInterfaceAsyncOperation)),
+            ]
+            activate_fn.restype = HRESULT
+
+            handler = _ActivationHandler()
+            handler_ptr = handler.QueryInterface(IActivateAudioInterfaceCompletionHandler)
+            op_ptr = POINTER(IActivateAudioInterfaceAsyncOperation)()
+            activate_fn("VAD\\Process_Loopback", byref(IAudioClient._iid_), byref(pv), handler_ptr, byref(op_ptr))
+
+            if not done_ev.wait(timeout=3.0):
+                raise TimeoutError("Timeout attivazione loopback applicazione.")
+            if res_box.get("err"):
+                raise RuntimeError(res_box["err"])
+            if int(res_box.get("hr", 0)) < 0 or not res_box.get("unk"):
+                raise RuntimeError(f"ActivateAudioInterfaceAsync fallita (0x{int(res_box.get('hr', 0)) & 0xFFFFFFFF:08X})")
+
+            ac = res_box["unk"].QueryInterface(IAudioClient)
+            wfx = WAVEFORMATEX()
+            wfx.wFormatTag = 1  # WAVE_FORMAT_PCM
+            wfx.nChannels = 1
+            wfx.nSamplesPerSec = LIVE_SAMPLE_RATE
+            wfx.wBitsPerSample = 16
+            wfx.nBlockAlign = 2
+            wfx.nAvgBytesPerSec = LIVE_SAMPLE_RATE * 2
+            wfx.cbSize = 0
+
+            flags = 0x00020000 | 0x80000000 | 0x08000000  # LOOPBACK | AUTOCONVERTPCM | SRC_DEFAULT_QUALITY
+            ac.Initialize(0, flags, 10_000_000, 0, byref(wfx), None)
+            cap = ac.GetService(IAudioCaptureClient._iid_).QueryInterface(IAudioCaptureClient)
+            ac.Start()
+
+            t_start = time.monotonic()
+            emitted_samples_16k = 0
+            audclnt_bufferflags_silent = 0x2
+
+            while not self._stop_ev.is_set():
+                got_packet = False
+                pkt_frames = int(cap.GetNextPacketSize())
+                while pkt_frames > 0 and not self._stop_ev.is_set():
+                    got_packet = True
+                    data_ptr, n_frames, bflags, _dev_pos, _qpc_pos = cap.GetBuffer()
+                    try:
+                        n_fr = int(n_frames)
+                        if n_fr > 0:
+                            if bflags & audclnt_bufferflags_silent:
+                                out_16k = np.zeros(n_fr, dtype=np.float32)
+                            else:
+                                raw_bytes = ctypes.string_at(data_ptr, n_fr * 2)
+                                out_16k = (np.frombuffer(raw_bytes, dtype=np.int16).astype(np.float32) / 32768.0)
+                            emitted_samples_16k += int(out_16k.size)
+                            self._on_audio(out_16k)
+                    finally:
+                        cap.ReleaseBuffer(n_frames)
+                    pkt_frames = int(cap.GetNextPacketSize())
+
+                if not got_packet:
+                    expected_samples = int((time.monotonic() - t_start) * LIVE_SAMPLE_RATE)
+                    missing = expected_samples - emitted_samples_16k
+                    if missing >= int(0.06 * LIVE_SAMPLE_RATE):
+                        silence = np.zeros(missing, dtype=np.float32)
+                        emitted_samples_16k += missing
+                        self._on_audio(silence)
+                    time.sleep(0.015)
+        except Exception as exc:
+            if not self._stop_ev.is_set():
+                self._on_error(f"Errore cattura audio applicazione (PID {self._target_pid}): {exc}")
+        finally:
+            if ac is not None:
+                try:
+                    ac.Stop()
+                except Exception:
+                    pass
+            try:
+                comtypes.CoUninitialize()
+            except Exception:
+                pass
+
+
 class _MicCapture:
     """Cattura microfono via sounddevice convertita a 16kHz mono."""
 
@@ -587,11 +986,15 @@ class LiveTranscriptionSession(QObject):
             Callable[[str, Callable[[np.ndarray], None], Callable[[str], None]], Any]
         ] = None,
         chunker_kwargs: Optional[Dict[str, Any]] = None,
+        target_pid: Optional[int] = None,
+        target_app_name: str = "",
         parent: Optional[QObject] = None,
     ):
         super().__init__(parent)
         self._engine = engine
-        self._source_mode = source_mode if source_mode in (SOURCE_SYSTEM, SOURCE_SYSTEM_MIC, SOURCE_MIC) else SOURCE_SYSTEM
+        self._source_mode = source_mode if source_mode in (SOURCE_SYSTEM, SOURCE_SYSTEM_MIC, SOURCE_MIC, SOURCE_APP) else SOURCE_SYSTEM
+        self._target_pid: Optional[int] = int(target_pid) if target_pid else None
+        self._target_app_name: str = str(target_app_name or "").strip()
         self._transcribe_fn = transcribe_fn
         self._custom_capture_factory = custom_capture_factory
 
@@ -636,6 +1039,12 @@ class LiveTranscriptionSession(QObject):
         if self._custom_capture_factory is not None:
             return self._custom_capture_factory(mode, self._on_audio_samples, self._on_capture_error)
         mic_idx = getattr(self._engine, "current_device_idx", None) if self._engine is not None else None
+        if mode == SOURCE_APP and self._target_pid:
+            return _WasapiProcessLoopbackCapture(
+                self._on_audio_samples,
+                self._on_capture_error,
+                target_pid=self._target_pid,
+            )
         if mode == SOURCE_MIC:
             return _MicCapture(self._on_audio_samples, self._on_capture_error, device_idx=mic_idx)
         if mode == SOURCE_SYSTEM_MIC:
@@ -687,10 +1096,22 @@ class LiveTranscriptionSession(QObject):
                     seg["speaker"] = clean_new
         return ok
 
-    def switch_source(self, new_source: str):
-        if new_source not in (SOURCE_SYSTEM, SOURCE_SYSTEM_MIC, SOURCE_MIC) or new_source == self._source_mode:
+    def switch_source(
+        self,
+        new_source: str,
+        target_pid: Optional[int] = None,
+        target_app_name: str = "",
+    ):
+        if new_source not in (SOURCE_SYSTEM, SOURCE_SYSTEM_MIC, SOURCE_MIC, SOURCE_APP):
+            return
+        clean_pid = int(target_pid) if (new_source == SOURCE_APP and target_pid) else None
+        if new_source == SOURCE_APP and not clean_pid:
+            return
+        if new_source == self._source_mode and clean_pid == self._target_pid:
             return
         self._source_mode = new_source
+        self._target_pid = clean_pid
+        self._target_app_name = str(target_app_name or "").strip() if clean_pid else ""
         if not self._running:
             return
         old_cap = self._capture
