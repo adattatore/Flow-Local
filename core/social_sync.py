@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
+from core.app_config import PWA_PUBLIC_URL, get_default_supabase_config
 from core.note_bundle import export_note_bundle_bytes, import_note_bundle
 
 _SETTING_URL = "supabase_url"
@@ -61,9 +62,20 @@ class SocialSyncClient:
     # -----------------------------------------------------------------
     def get_config(self) -> Dict[str, str]:
         d = _db()
-        url = (d.get_setting(_SETTING_URL, "") or "").strip().rstrip("/")
-        key = (d.get_setting(_SETTING_ANON_KEY, "") or "").strip()
+        defaults = get_default_supabase_config()
+        url = (d.get_setting(_SETTING_URL, "") or "").strip().rstrip("/") or defaults["url"]
+        key = (d.get_setting(_SETTING_ANON_KEY, "") or "").strip() or defaults["anon_key"]
         return {"url": url, "anon_key": key}
+
+    def has_builtin_defaults(self) -> bool:
+        defaults = get_default_supabase_config()
+        return bool(defaults["url"].startswith("http") and len(defaults["anon_key"]) >= 16)
+
+    def using_default_config(self) -> bool:
+        d = _db()
+        db_url = (d.get_setting(_SETTING_URL, "") or "").strip()
+        db_key = (d.get_setting(_SETTING_ANON_KEY, "") or "").strip()
+        return (not db_url or not db_key) and self.has_builtin_defaults()
 
     def save_config(self, url: str, anon_key: str):
         d = _db()
@@ -117,10 +129,12 @@ class SocialSyncClient:
 
     def _headers(self, token: Optional[str] = None, content_type: Optional[str] = "application/json") -> Dict[str, str]:
         cfg = self.get_config()
-        h = {
-            "apikey": cfg["anon_key"],
-            "Authorization": f"Bearer {token or cfg['anon_key']}",
-        }
+        anon = cfg["anon_key"]
+        h = {"apikey": anon}
+        if token:
+            h["Authorization"] = f"Bearer {token}"
+        elif anon.startswith("eyJ"):
+            h["Authorization"] = f"Bearer {anon}"
         if content_type:
             h["Content-Type"] = content_type
         return h
@@ -257,6 +271,7 @@ class SocialSyncClient:
         avatar_col = _DEFAULT_AVATAR_COLORS[abs(hash(clean_user)) % len(_DEFAULT_AVATAR_COLORS)]
         r = requests.post(
             f"{cfg['url']}/auth/v1/signup",
+            params={"redirect_to": PWA_PUBLIC_URL},
             headers=self._headers(),
             json={
                 "email": clean_email,

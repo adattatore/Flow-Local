@@ -1,5 +1,5 @@
 // Service Worker per FlowLocal Mobile/Web PWA (Autonoma & Offline-First)
-const CACHE_NAME = 'flowlocal-pwa-v16';
+const CACHE_NAME = 'flowlocal-pwa-v19';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
@@ -34,12 +34,13 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
 
-  // Non intercettare chiamate API esterne (Google Drive, GIS, Picker, Gemini API)
+  // Non intercettare chiamate API esterne (Google Drive, GIS, Picker, Gemini API, Supabase)
   if (
     url.origin.includes('googleapis.com') ||
     url.origin.includes('google.com') ||
     url.origin.includes('gstatic.com') ||
-    url.origin.includes('generativelanguage.googleapis.com')
+    url.origin.includes('generativelanguage.googleapis.com') ||
+    url.hostname.endsWith('.supabase.co')
   ) {
     event.respondWith(
       fetch(event.request).catch(() => {

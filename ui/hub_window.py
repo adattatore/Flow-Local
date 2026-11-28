@@ -143,6 +143,7 @@ from ui.icons import get_icon, get_pixmap, apply_win11_titlebar, resolve_icon_co
 from ui.flownotes_ribbon import FlowNotesRibbonWidget
 from ui.floating_whis_chat import FloatingWhisChat
 from ui.settings_dialog import HubSettingsDialog, GeminiKeyGuideDialog, GEMINI_AISTUDIO_URL
+from ui.setup_guide_dialog import SetupGuideDialog
 from core.gemini_client import (
     add_runtime_engine_listener,
     get_active_runtime_engine,
@@ -1537,8 +1538,8 @@ class FlowLocalHub(QMainWindow):
         onb_get_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(GEMINI_AISTUDIO_URL)))
         onb_actions.addWidget(onb_get_btn)
 
-        onb_guide_btn = _make_button("Guida (4 step)", "ghost")
-        onb_guide_btn.clicked.connect(self._on_open_gemini_guide_from_hub)
+        onb_guide_btn = _make_button("Guida Completa Servizi", "ghost")
+        onb_guide_btn.clicked.connect(self._on_open_setup_guide)
         onb_actions.addWidget(onb_guide_btn)
 
         onb_insert_btn = _make_button("Inserisci chiave", "ghost")
@@ -6962,6 +6963,7 @@ class FlowLocalHub(QMainWindow):
             "open_whats_new": self._open_whats_new_dialog,
             "open_diagnostics": self._open_diagnostics_dialog,
             "open_onboarding": self._open_onboarding_wizard,
+            "open_setup_guide": self._on_open_setup_guide,
             "set_theme": self._set_theme,
             "navigate": self._on_nav_clicked,
         }
@@ -9555,6 +9557,19 @@ class FlowLocalHub(QMainWindow):
         dlg.setStyleSheet(self.styleSheet())
         dlg.exec()
 
+    def _on_open_setup_guide(self):
+        dlg = SetupGuideDialog(
+            parent=self,
+            theme_key=self._current_theme,
+            reading_mode=self._reading_mode,
+            on_open_settings=lambda tab_idx: self._on_open_settings_clicked(initial_tab=tab_idx),
+            on_open_social=lambda: self._on_nav_clicked(9),
+            on_open_gemini_guide=self._on_open_gemini_guide_from_hub,
+        )
+        dlg.exec()
+        self._refresh_ai_onboarding_and_badge()
+        self._refresh_system_status_pill()
+
     def _on_dismiss_ai_onboarding(self):
         db.set_setting("dismissed_gemini_onboarding", "1")
         if hasattr(self, "ai_onboarding_card") and self.ai_onboarding_card is not None:
@@ -9596,6 +9611,7 @@ class FlowLocalHub(QMainWindow):
             reading_mode=self._reading_mode,
             on_theme_selected=self._set_theme,
             on_open_settings=lambda tab_idx: self._on_open_settings_clicked(initial_tab=tab_idx),
+            on_open_setup_guide=self._on_open_setup_guide,
             ollama_detected=bool(self._ollama_detected),
         )
         dlg.exec()
@@ -9718,7 +9734,7 @@ class FlowLocalHub(QMainWindow):
             parent=self,
             status_items=items,
             diagnostics_extra=extra,
-            on_open_google_settings=lambda: self._on_open_settings_clicked(initial_tab=4),
+            on_open_google_settings=lambda: self._on_open_settings_clicked(initial_tab=3),
             theme_key=self._current_theme,
             reading_mode=self._reading_mode,
         )
@@ -9740,7 +9756,7 @@ class FlowLocalHub(QMainWindow):
                     level="warning",
                     duration_ms=9000,
                     action_label="Riconnetti",
-                    on_action=lambda: self._on_open_settings_clicked(initial_tab=4),
+                    on_action=lambda: self._on_open_settings_clicked(initial_tab=3),
                 )
         except Exception:
             pass

@@ -212,7 +212,7 @@ class SocialHubPage(QWidget):
         sc_lay.setSpacing(8)
 
         cfg_hint = QLabel(
-            "Collega il tuo progetto gratuito Supabase: incolla Project URL e Anon Public Key, poi esegui lo schema SQL nel tuo Supabase SQL Editor.",
+            "Collega il progetto gratuito Supabase condiviso per gli amici: incolla Project URL e Anon Public Key (se hai collegato Google Drive su un altro dispositivo, si sincronizzano in automatico). Esegui una sola volta lo schema SQL nel Supabase SQL Editor.",
             self.supa_cfg_box,
         )
         cfg_hint.setObjectName("SocialMutedLbl")
@@ -390,6 +390,16 @@ class SocialHubPage(QWidget):
         accent = p.get("accent") or "#38BDF8"
         btn_bg = p.get("btn_bg") or ("#1E293B" if self._is_dark else "#E2E8F0")
         hv = p.get("btn_hover_bg") or ("#283548" if self._is_dark else "#CBD5E1")
+        # Calcola testo contrastante per accent (bianco su indigo/viola scuro, scuro su ciano chiaro)
+        on_accent = "#0F172A"
+        if isinstance(accent, str) and accent.startswith("#") and len(accent) == 7:
+            try:
+                r, g, b = int(accent[1:3], 16), int(accent[3:5], 16), int(accent[5:7], 16)
+                lum = 0.299 * r + 0.587 * g + 0.114 * b
+                if lum < 155:
+                    on_accent = "#FFFFFF"
+            except Exception:
+                pass
 
         self.setStyleSheet(
             f"QWidget#SocialHubPage {{ background-color: {bg}; color: {fg}; }}"
@@ -402,12 +412,12 @@ class SocialHubPage(QWidget):
             f"border-radius: 8px; padding: 6px 10px; font-size: 12.5px; }}"
             f"QLineEdit#SocialInput:focus {{ border: 1px solid {accent}; }}"
             f"QScrollArea {{ background: transparent; border: none; }}"
-            f"QPushButton#SocialPrimaryBtn {{ background-color: {accent}; color: #0F172A; border: none; "
+            f"QPushButton#SocialPrimaryBtn {{ background-color: {accent}; color: {on_accent}; border: none; "
             f"border-radius: 8px; padding: 5px 14px; font-size: 12px; font-weight: 700; }}"
             f"QPushButton#SocialSecBtn, QPushButton#SocialPillBtn {{ background-color: {btn_bg}; color: {fg}; "
             f"border: 1px solid {bd}; border-radius: 8px; padding: 5px 12px; font-size: 12px; font-weight: 600; }}"
             f"QPushButton#SocialSecBtn:hover, QPushButton#SocialPillBtn:hover {{ background-color: {hv}; }}"
-            f"QPushButton#SocialPillBtn:checked {{ background-color: {accent}; color: #0F172A; border: 1px solid {accent}; font-weight: 700; }}"
+            f"QPushButton#SocialPillBtn:checked {{ background-color: {accent}; color: {on_accent}; border: 1px solid {accent}; font-weight: 700; }}"
         )
 
         me = social_client.current_user()
@@ -441,8 +451,13 @@ class SocialHubPage(QWidget):
             self.main_stack.setCurrentWidget(self.auth_view)
             if not social_client.is_configured():
                 self._set_auth_mode("supabase_cfg")
+                self.auth_status_lbl.setText(
+                    "Backend Amici non ancora collegato: incolla Project URL e Anon Key di Supabase qui sopra, oppure collega Google Drive per importarli automaticamente."
+                )
             else:
                 self._set_auth_mode("login")
+                if social_client.using_default_config():
+                    self.auth_status_lbl.setText("Server Amici preconfigurato: accedi o crea il tuo @username.")
 
     def _set_auth_mode(self, mode: str):
         self._auth_mode = mode
@@ -465,6 +480,11 @@ class SocialHubPage(QWidget):
         url = self.supa_url_edit.text().strip()
         key = self.supa_key_edit.text().strip()
         social_client.save_config(url, key)
+        try:
+            from core.cloud_sync import cloud_sync
+            cloud_sync.push_account_config_to_drive(async_bg=True)
+        except Exception:
+            pass
         self.auth_status_lbl.setText("Verifica connessione Supabase in corso...")
         self.btn_save_cfg.setEnabled(False)
 

@@ -11,9 +11,9 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Dict, Optional
 
+from core.app_config import APP_VERSION
 from core.paths import get_user_data_path
 
-APP_VERSION = "3.3.0"
 _LOGGING_INITIALIZED = False
 
 

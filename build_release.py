@@ -102,9 +102,19 @@ from core.paths import is_frozen, get_resource_path, get_user_data_dir
 assert is_frozen() is True
 assert get_resource_path(os.path.join("assets", "guides", "gemini_key", "README.txt")).is_file(), "assets/guides/gemini_key/README.txt mancante in _MEIPASS"
 
-from core.gemini_client import DEFAULT_GEMINI_TIMEOUT, normalize_provider
-assert DEFAULT_GEMINI_TIMEOUT == 3.0, f"Timeout Gemini errato: {DEFAULT_GEMINI_TIMEOUT}"
+from core.app_config import APP_VERSION
+assert APP_VERSION, "APP_VERSION mancante"
+
+from core.gemini_client import (
+    DEFAULT_GEMINI_TIMEOUT,
+    DICTATION_GEMINI_TIMEOUT,
+    normalize_gemini_model,
+    normalize_provider,
+)
+assert DEFAULT_GEMINI_TIMEOUT == 8.0, f"Timeout Gemini errato: {DEFAULT_GEMINI_TIMEOUT}"
+assert DICTATION_GEMINI_TIMEOUT == 3.0, f"Timeout dettatura Gemini errato: {DICTATION_GEMINI_TIMEOUT}"
 assert normalize_provider("adaptive") == "adaptive"
+assert normalize_gemini_model("gemini-3.5-flash") == "gemini-3.5-flash-lite"
 
 local_app = os.path.normcase(os.path.abspath(os.environ.get("LOCALAPPDATA", "")))
 user_dir = os.path.normcase(os.path.abspath(str(get_user_data_dir())))

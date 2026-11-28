@@ -29,9 +29,16 @@ from core.hardware_profiler import (
     ensure_first_run_hardware_tier,
 )
 from core.gemini_client import (
+    RECOMMENDED_GEMINI_MODELS,
+    STT_ENGINE_AUTO,
+    STT_ENGINE_CLOUD,
+    STT_ENGINE_LOCAL,
     add_runtime_engine_listener,
     get_active_runtime_engine,
+    get_stt_engine,
+    normalize_gemini_model,
     normalize_provider,
+    normalize_stt_engine,
     remove_runtime_engine_listener,
     set_active_runtime_engine,
     verify_api_key,
@@ -394,6 +401,7 @@ class HubSettingsDialog(QDialog):
             ("Motore AI & Hardware", "lightning", 1),
             ("Audio & Scorciatoie", "mic", 2),
             ("Google & Gruppi", "cloud", 3),
+            ("Guida & Servizi", "info", 4),
         ]
         for label, icon_name, idx in categories:
             btn = QPushButton(f"  {label}")
@@ -425,6 +433,7 @@ class HubSettingsDialog(QDialog):
         self.stack.addWidget(self._wrap_scroll(self._build_ai_hardware_page()))
         self.stack.addWidget(self._wrap_scroll(self._build_audio_shortcuts_page()))
         self.stack.addWidget(self._wrap_scroll(self._build_google_groups_page()))
+        self.stack.addWidget(self._build_services_guide_page())
         right_layout.addWidget(self.stack, 1)
 
         right_layout.addWidget(_make_divider())
@@ -467,6 +476,8 @@ class HubSettingsDialog(QDialog):
         if index == 3:
             self._refresh_gcal_status()
             self._refresh_drive_status()
+        elif index == 4 and hasattr(self, "_guide_refresh_fn") and callable(self._guide_refresh_fn):
+            self._guide_refresh_fn()
 
     def _refresh_icons(self):
         """Aggiorna tutte le icone vettoriali e la titlebar in base al tema attivo."""
@@ -886,6 +897,32 @@ class HubSettingsDialog(QDialog):
             tier_row.addWidget(btn)
         tier_row.addStretch(1)
         hw_sec.addLayout(tier_row)
+
+        stt_row = QHBoxLayout()
+        stt_row.setSpacing(10)
+        stt_lbl = _make_label("Trascrizione Voce", "CardBody")
+        stt_lbl.setMinimumWidth(115)
+        stt_row.addWidget(stt_lbl)
+        self.stt_engine_combo = QComboBox()
+        self.stt_engine_combo.setMinimumHeight(34)
+        self.stt_engine_combo.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.stt_engine_combo.addItem("Automatico (Whisper locale · Cloud Gemini su PC Eco)", STT_ENGINE_AUTO)
+        self.stt_engine_combo.addItem("Solo Whisper Locale (100% offline)", STT_ENGINE_LOCAL)
+        self.stt_engine_combo.addItem("Cloud Gemini Audio (Zero RAM/CPU · PC molto deboli)", STT_ENGINE_CLOUD)
+        saved_stt = get_stt_engine()
+        stt_idx = self.stt_engine_combo.findData(saved_stt)
+        if stt_idx >= 0:
+            self.stt_engine_combo.setCurrentIndex(stt_idx)
+        self.stt_engine_combo.currentIndexChanged.connect(self._on_stt_engine_changed)
+        stt_row.addWidget(self.stt_engine_combo, 1)
+        hw_sec.addLayout(stt_row)
+
+        self.stt_hint_lbl = _make_label(
+            "Su portatili leggeri senza GPU, 'Automatico' usa Gemini Audio Cloud (se la chiave è presente) azzerando RAM e CPU.",
+            "PageSubtitle",
+            wrap=True,
+        )
+        hw_sec.addWidget(self.stt_hint_lbl)
         layout.addLayout(hw_sec)
 
         layout.addWidget(_make_divider())
@@ -1042,15 +1079,17 @@ class HubSettingsDialog(QDialog):
         self.gemini_model_combo = QComboBox()
         self.gemini_model_combo.setMinimumHeight(32)
         self.gemini_model_combo.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.gemini_model_combo.addItem("gemini-3.5-flash-lite · Ultra-rapido (Consigliato)", "gemini-3.5-flash-lite")
-        self.gemini_model_combo.addItem("gemini-3.5-flash · Bilanciato", "gemini-3.5-flash")
-        self.gemini_model_combo.addItem("gemini-2.5-pro · Ragionamento", "gemini-2.5-pro")
-        saved_gm = db.get_setting("gemini_model", "gemini-3.5-flash-lite") or "gemini-3.5-flash-lite"
+        for model_id, model_lbl in RECOMMENDED_GEMINI_MODELS:
+            self.gemini_model_combo.addItem(model_lbl, model_id)
+        saved_gm = normalize_gemini_model(db.get_setting("gemini_model", "gemini-3.5-flash-lite"))
         gm_idx = self.gemini_model_combo.findData(saved_gm)
         if gm_idx >= 0:
             self.gemini_model_combo.setCurrentIndex(gm_idx)
         self.gemini_model_combo.currentIndexChanged.connect(
-            lambda: db.set_setting("gemini_model", self.gemini_model_combo.currentData() or "gemini-3.5-flash-lite")
+            lambda: db.set_setting(
+                "gemini_model",
+                normalize_gemini_model(self.gemini_model_combo.currentData()),
+            )
         )
         gm_row.addWidget(self.gemini_model_combo, 1)
         adv_layout.addLayout(gm_row)
@@ -1311,6 +1350,75 @@ class HubSettingsDialog(QDialog):
         return page
 
     # -----------------------------------------------------------------
+    # SEZIONE 4: GUIDA & SERVIZI (API, DRIVE, AMICI, PWA, OLLAMA)
+    # -----------------------------------------------------------------
+    def _build_services_guide_page(self) -> QWidget:
+        from ui.setup_guide_dialog import build_setup_guide_content
+
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 8, 8)
+        layout.setSpacing(12)
+
+        hdr = QHBoxLayout()
+        hdr.setSpacing(8)
+        hdr.addWidget(_make_label("Guida & Attivazione Servizi", "PageTitle"))
+        hdr.addStretch(1)
+        open_win_btn = _make_button("Apri in Finestra", "ghost")
+        open_win_btn.clicked.connect(self._on_open_full_setup_guide)
+        hdr.addWidget(open_win_btn)
+        layout.addLayout(hdr)
+
+        self._guide_feedback_lbl = _make_label("", "PageSubtitle", wrap=True)
+        self._guide_feedback_lbl.setVisible(False)
+        layout.addWidget(self._guide_feedback_lbl)
+
+        def _switch_to_tab(tab_idx: int):
+            btn = self._nav_grp.button(tab_idx)
+            if btn is not None:
+                btn.setChecked(True)
+            self._switch_category(tab_idx)
+            self._refresh_icons()
+
+        def _open_social():
+            self.accept()
+            if hasattr(self.hub, "_on_nav_clicked"):
+                self.hub._on_nav_clicked(9)
+
+        def _on_fb(msg: str):
+            self._guide_feedback_lbl.setText(msg)
+            self._guide_feedback_lbl.setVisible(bool(msg))
+
+        content, refresh_fn = build_setup_guide_content(
+            page,
+            theme_key=getattr(self.hub, "_current_theme", "obsidian"),
+            reading_mode=getattr(self.hub, "_reading_mode", False),
+            on_open_settings=_switch_to_tab,
+            on_open_social=_open_social,
+            on_open_gemini_guide=self._on_open_gemini_guide,
+            on_status_feedback=_on_fb,
+        )
+        self._guide_refresh_fn = refresh_fn
+        layout.addWidget(content, 1)
+        return page
+
+    def _on_open_full_setup_guide(self):
+        if hasattr(self.hub, "_on_open_setup_guide"):
+            self.accept()
+            self.hub._on_open_setup_guide()
+
+    def _on_stt_engine_changed(self):
+        eng_val = normalize_stt_engine(self.stt_engine_combo.currentData())
+        db.set_setting("stt_engine", eng_val)
+        eng = getattr(self.hub, "engine", None)
+        if eng is not None and eng_val == STT_ENGINE_LOCAL and hasattr(eng, "ensure_whisper_loaded_async"):
+            eng.ensure_whisper_loaded_async()
+        if hasattr(self.hub, "_refresh_ai_onboarding_and_badge"):
+            self.hub._refresh_ai_onboarding_and_badge()
+        if hasattr(self.hub, "_refresh_system_status_pill"):
+            self.hub._refresh_system_status_pill()
+
+    # -----------------------------------------------------------------
     # HANDLERS
     # -----------------------------------------------------------------
     def _on_autostart_windows_toggled(self, checked: bool):
@@ -1512,7 +1620,9 @@ class HubSettingsDialog(QDialog):
 
         self.gemini_verify_btn.setEnabled(False)
         self.gemini_status_lbl.setText("Verifica in corso...")
-        model = (self.gemini_model_combo.currentData() or "gemini-3.5-flash-lite") if hasattr(self, "gemini_model_combo") else "gemini-3.5-flash-lite"
+        model = normalize_gemini_model(
+            self.gemini_model_combo.currentData() if hasattr(self, "gemini_model_combo") else "gemini-3.5-flash-lite"
+        )
 
         worker = _GeminiVerifyWorker(key, str(model), parent=self)
         worker.verifyFinished.connect(self._on_verify_gemini_done, Qt.ConnectionType.QueuedConnection)

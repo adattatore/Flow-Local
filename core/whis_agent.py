@@ -27,8 +27,10 @@ from typing import Callable, Optional, List, Dict, Tuple, Any
 from PyQt6.QtCore import QObject, QThread, pyqtSignal
 
 from core.gemini_client import (
+    DEFAULT_GEMINI_MODEL,
     DEFAULT_GEMINI_TIMEOUT,
     get_ai_routing_config,
+    normalize_gemini_model,
     set_active_runtime_engine,
     should_use_gemini,
     stream_generate_content as gemini_stream_generate,
@@ -1533,7 +1535,7 @@ class WhisAgent(QObject):
         gemini_succeeded = False
 
         if use_gemini:
-            gem_model = routing_cfg.get("gemini_model") or "gemini-3.5-flash"
+            gem_model = normalize_gemini_model(routing_cfg.get("gemini_model") or DEFAULT_GEMINI_MODEL)
             actual_model = gem_model
             self.set_status(f"Elaborazione con {gem_model}...", user_prompt)
             try:

@@ -447,12 +447,14 @@ class CloudSyncManager:
 
     def export_account_config(self, output_path: Optional[str] = None) -> Dict[str, Any]:
         """
-        Esporta la configurazione condivisa (gemini_api_key offuscata in XOR+Base64, google_client_id e preferenze tema)
-        in FlowLocal_Sync/account_config.json per la sincronizzazione automatica tra dispositivi.
+        Esporta la configurazione condivisa (gemini_api_key offuscata in XOR+Base64, google_client_id,
+        eventuale config Supabase e preferenze tema) in FlowLocal_Sync/account_config.json.
         """
         api_key = (db.get_setting("gemini_api_key", "") or "").strip()
         theme = (db.get_setting("theme", "obsidian") or "obsidian").strip()
         reading_mode = (db.get_setting("reading_mode", "0") or "0").strip()
+        supa_url = (db.get_setting("supabase_url", "") or "").strip().rstrip("/")
+        supa_key = (db.get_setting("supabase_anon_key", "") or "").strip()
         client_id = self._discover_google_client_id()
         now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         payload: Dict[str, Any] = {
@@ -464,6 +466,9 @@ class CloudSyncManager:
             "theme": theme,
             "reading_mode": reading_mode == "1",
         }
+        if supa_url and supa_key:
+            payload["supabase_url"] = supa_url
+            payload["supabase_anon_key_obf"] = obfuscate_sync_secret(supa_key)
         target = output_path or os.path.join(self._sync_base_dir, "account_config.json")
         try:
             os.makedirs(os.path.dirname(target), exist_ok=True)
@@ -487,8 +492,8 @@ class CloudSyncManager:
         return self.export_account_config(output_path=output_path)
 
     def import_account_config(self, cfg: Dict[str, Any]) -> Dict[str, bool]:
-        """Importa chiave Gemini e tema da account_config.json se presenti e più recenti o mancanti localmente."""
-        changed = {"gemini_key": False, "theme": False}
+        """Importa chiave Gemini, tema e config Supabase da account_config.json se più recenti o mancanti."""
+        changed = {"gemini_key": False, "theme": False, "supabase": False}
         if not isinstance(cfg, dict):
             return changed
 
@@ -509,6 +514,20 @@ class CloudSyncManager:
                     db.set_setting("ai_provider", "adaptive")
                 changed["gemini_key"] = True
 
+        r_supa_url = str(cfg.get("supabase_url") or "").strip().rstrip("/")
+        r_supa_obf = str(cfg.get("supabase_anon_key_obf") or "").strip()
+        if r_supa_url and r_supa_obf:
+            try:
+                r_supa_key = deobfuscate_sync_secret(r_supa_obf).strip()
+            except Exception:
+                r_supa_key = ""
+            local_s_url = (db.get_setting("supabase_url", "") or "").strip()
+            local_s_key = (db.get_setting("supabase_anon_key", "") or "").strip()
+            if r_supa_key and (not local_s_url or not local_s_key or (remote_is_newer and (r_supa_url != local_s_url or r_supa_key != local_s_key))):
+                db.set_setting("supabase_url", r_supa_url)
+                db.set_setting("supabase_anon_key", r_supa_key)
+                changed["supabase"] = True
+
         remote_theme = str(cfg.get("theme") or "").strip()
         if remote_theme and remote_is_newer:
             local_theme = (db.get_setting("theme", "obsidian") or "obsidian").strip()
@@ -518,7 +537,7 @@ class CloudSyncManager:
         if "reading_mode" in cfg and remote_is_newer:
             db.set_setting("reading_mode", "1" if cfg.get("reading_mode") else "0")
 
-        if remote_ts and (changed["gemini_key"] or changed["theme"]):
+        if remote_ts and (changed["gemini_key"] or changed["theme"] or changed["supabase"]):
             db.set_setting("account_config_updated_at", remote_ts)
         return changed
 

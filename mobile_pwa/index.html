@@ -330,6 +330,49 @@
       background: var(--warning);
     }
 
+    .social-avatar {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+      font-size: 14px;
+      color: #0F172A;
+      flex-shrink: 0;
+    }
+
+    .pill-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      background: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid rgba(99, 102, 241, 0.3);
+    }
+
+    .guide-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 10px;
+      border-radius: 10px;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+    }
+
+    .guide-row-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
     .view-container {
       padding: 14px;
       max-width: 1120px;
@@ -1900,6 +1943,16 @@
         </svg>
         <span>Whis</span>
       </button>
+      <button class="nav-btn" data-nav="social" onclick="app.switchEnv('social')">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"
+          stroke-linecap="round" stroke-linejoin="round">
+          <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+          <circle cx="9" cy="7" r="4" />
+          <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+          <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+        </svg>
+        <span>Amici</span>
+      </button>
       <div style="flex:1"></div>
       <button class="nav-btn" data-nav="settings" onclick="app.switchEnv('settings')">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"
@@ -1943,6 +1996,9 @@
             <div class="account-menu-row" id="accountMenuGemini">Chiave Gemini: Mancante</div>
             <button class="menu-action" onclick="app.closeAccountMenu(); app.syncAllWithDrive(true);">
               <span>Sincronizza ora</span>
+            </button>
+            <button class="menu-action" onclick="app.closeAccountMenu(); app.switchEnv('settings');">
+              <span>Impostazioni &amp; Guida</span>
             </button>
             <button class="menu-action" id="accountMenuAuthBtn" onclick="app.closeAccountMenu(); app.handleAccountAuthAction();">
               <span>Accedi con Google</span>
@@ -2497,13 +2553,123 @@
           </div>
         </section>
 
-        <!-- 4. IMPOSTAZIONI -->
+        <!-- 4. AMICI & INBOX NOTE (SUPABASE) -->
+        <section class="view" id="view-social">
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"
+                  stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+                  <circle cx="9" cy="7" r="4" />
+                  <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+                  <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+                </svg>
+                Account, Amici &amp; Inbox Note
+              </div>
+              <span class="pill-badge" id="socialHeaderBadge">Offline</span>
+            </div>
+            <p class="muted">Aggiungi compagni per @username e ricevi o invia pacchetti .flownote tra PC, Tablet e Telefono.</p>
+          </div>
+
+          <!-- AUTH & SUPABASE SETUP -->
+          <div class="card" id="socialAuthCard">
+            <div class="seg-bar">
+              <button class="seg-btn active" id="socModeLoginBtn" onclick="app.setSocialAuthMode('login')">Accedi</button>
+              <button class="seg-btn" id="socModeRegBtn" onclick="app.setSocialAuthMode('register')">Registrati</button>
+              <button class="seg-btn" id="socModeCfgBtn" onclick="app.setSocialAuthMode('cfg')">Configura Cloud</button>
+            </div>
+
+            <div id="socialCredsBox" style="display:flex; flex-direction:column; gap:10px;">
+              <input type="email" id="socEmailInput" placeholder="Email (es. nome@universita.it)">
+              <input type="password" id="socPassInput" placeholder="Password (almeno 6 caratteri)">
+              <div id="socialRegExtras" style="display:none; flex-direction:column; gap:10px;">
+                <input type="text" id="socUsernameInput" placeholder="Username univoco (es. mario_rossi)">
+                <input type="text" id="socDisplayInput" placeholder="Nome visualizzato (es. Mario Rossi)">
+              </div>
+              <div class="row">
+                <button class="btn btn-primary" id="socSubmitBtn" onclick="app.submitSocialAuth()">Accedi</button>
+              </div>
+            </div>
+
+            <div id="socialCfgBox" style="display:none; flex-direction:column; gap:10px;">
+              <p class="muted">Inserisci Project URL e Anon Public Key del progetto Supabase condiviso (se li hai già salvati su PC con Drive, premi Sincronizza in Impostazioni).</p>
+              <input type="url" id="socSupaUrlInput" placeholder="https://xyzcompany.supabase.co">
+              <input type="password" id="socSupaKeyInput" placeholder="Supabase Anon / Publishable Key">
+              <div class="row">
+                <button class="btn btn-primary btn-sm" onclick="app.saveSupabaseConfig(true)">Salva &amp; Testa</button>
+                <button class="btn btn-sm" onclick="app.setSocialAuthMode('login')">Torna al Login</button>
+              </div>
+            </div>
+
+            <div class="muted" id="socialAuthStatus"></div>
+          </div>
+
+          <!-- DASHBOARD AUTENTICATA -->
+          <div id="socialDashBox" style="display:none; flex-direction:column; gap:12px;">
+            <div class="card">
+              <div class="row" style="justify-content:space-between;">
+                <div class="row" style="gap:10px;">
+                  <div class="social-avatar" id="socProfileAvatar" style="background:#38BDF8;">U</div>
+                  <div>
+                    <div id="socProfileName" style="font-weight:700; font-size:14px;">@utente</div>
+                    <div id="socProfileEmail" class="muted" style="font-size:12px;"></div>
+                  </div>
+                </div>
+                <div class="row">
+                  <button class="btn btn-sm" onclick="app.syncSocialData(true)">Aggiorna</button>
+                  <button class="btn btn-sm" onclick="app.setSocialAuthMode('cfg', true)">Cloud</button>
+                  <button class="btn btn-sm" onclick="app.signOutSocial()">Esci</button>
+                </div>
+              </div>
+              <div class="seg-bar">
+                <button class="seg-btn active" id="socTabInbox" onclick="app.setSocialTab('inbox')">Inbox Note</button>
+                <button class="seg-btn" id="socTabFriends" onclick="app.setSocialTab('friends')">Amici &amp; Richieste</button>
+                <button class="seg-btn" id="socTabSend" onclick="app.setSocialTab('send')">Invia Nota</button>
+              </div>
+            </div>
+
+            <div id="socSearchCard" class="card" style="display:none;">
+              <div class="row">
+                <input type="text" id="socFriendSearchInput" class="grow" placeholder="Cerca utente per @username o nome..."
+                  onkeydown="if(event.key==='Enter') app.searchSocialUsers()">
+                <button class="btn btn-primary btn-sm" onclick="app.searchSocialUsers()">Cerca</button>
+              </div>
+            </div>
+
+            <div id="socSendCard" class="card" style="display:none;">
+              <div class="card-title">Invia Nota dal Quaderno (.flownote)</div>
+              <select id="socSendNoteSelect"></select>
+              <select id="socSendFriendSelect"></select>
+              <input type="text" id="socSendMsgInput" placeholder="Messaggio opzionale (es. Appunti lezione di oggi)">
+              <div class="row">
+                <button class="btn btn-primary" onclick="app.sendNoteToFriend()">Invia pacchetto .flownote</button>
+              </div>
+            </div>
+
+            <div id="socialListBox" style="display:flex; flex-direction:column; gap:10px;"></div>
+          </div>
+        </section>
+
+        <!-- 5. IMPOSTAZIONI & GUIDA -->
         <section class="view" id="view-settings">
           <div class="grid-2">
             <div class="card">
+              <div class="card-title">Stato Attivazione &amp; Guida Rapida</div>
+              <p class="muted">Controlla cosa è attivo su questo dispositivo e segui i passaggi per sincronizzare tutto.</p>
+              <div id="guideChecklistBox" style="display:flex; flex-direction:column; gap:8px;"></div>
+              <div class="muted" style="font-size:12px; line-height:1.5;">
+                <strong>Installa su Telefono / Tablet:</strong><br>
+                • <strong>iPhone / iPad (Safari):</strong> tocca Condividi → <em>Aggiungi a schermata Home</em>.<br>
+                • <strong>Android / Tablet (Chrome):</strong> menu ⋮ → <em>Installa app</em>.<br>
+                • <strong>Sync tra dispositivi:</strong> usa lo stesso account Google Drive qui sotto.
+              </div>
+            </div>
+
+            <div class="card">
               <div class="card-title">Google Drive Sync Automatico (FlowLocal_Sync)</div>
               <p class="muted">Collega lo stesso account Google Drive del PC per sincronizzare automaticamente note,
-                cartelle, calendario, esami e Gemini API Key.</p>
+                cartelle, calendario, esami, configurazione Supabase e Gemini API Key.</p>
               <input type="text" id="googleClientIdInput"
                 placeholder="Google OAuth Client ID (.apps.googleusercontent.com)">
               <input type="text" id="googlePickerKeyInput" placeholder="Google API Key per Picker (opzionale)">
@@ -2516,8 +2682,13 @@
             <div class="card">
               <div class="card-title">Gemini API Key (Sync Automatico o Manuale)</div>
               <p class="muted" id="geminiSyncHint">Se hai salvato la chiave su FlowLocal PC e connesso Drive, viene
-                importata automaticamente da user_config.json.</p>
+                importata automaticamente da account_config.json.</p>
               <input type="password" id="geminiKeyInput" placeholder="AIza... (compilata automaticamente da Drive)">
+              <select id="geminiModelSelect">
+                <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite · Ultra-rapido (Consigliato)</option>
+                <option value="gemini-3.8-flash">gemini-3.8-flash · Bilanciato (Multimodale)</option>
+                <option value="gemini-2.5-pro">gemini-2.5-pro · Ragionamento</option>
+              </select>
               <div class="row">
                 <button class="btn btn-primary btn-sm" onclick="app.saveSettings()">Salva Impostazioni</button>
                 <a class="btn btn-sm" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">AI
@@ -2539,7 +2710,7 @@
       </main>
     </div>
 
-    <!-- BOTTOM NAVIGATION (MOBILE < 768px) — ONLY 3 ITEMS -->
+    <!-- BOTTOM NAVIGATION (MOBILE < 768px) — 4 ITEMS -->
     <nav class="bottom-nav">
       <button class="bnav-btn active" data-nav="flownotes" onclick="app.onFlowNotesNavTap()">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"
@@ -2557,6 +2728,16 @@
           <line x1="3" y1="10" x2="21" y2="10" />
         </svg>
         <span>FlowTime</span>
+      </button>
+      <button class="bnav-btn" data-nav="social" onclick="app.switchEnv('social')">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"
+          stroke-linecap="round" stroke-linejoin="round">
+          <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+          <circle cx="9" cy="7" r="4" />
+          <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+          <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+        </svg>
+        <span>Amici</span>
       </button>
       <button class="bnav-btn" data-nav="whis" onclick="app.switchEnv('whis')">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"
@@ -2700,9 +2881,128 @@
     const DB_VERSION = 3;
     const LOCK_TTL_MS = 30 * 60 * 1000;
     const SYNC_OBF_SECRET = 'FlowLocalSyncKey2026';
+    const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+    const DEFAULT_SUPABASE_URL = 'https://vtentnsfuzuyjfqawdno.supabase.co';
+    const DEFAULT_SUPABASE_ANON_KEY = 'sb_publishable_i0XWc4v1rdJz6r-TyvL12Q_ViX6rlwS';
     const DEFAULT_GOOGLE_CLIENT_ID = '532605028528-fkav2tdumr57v7drrer1nfb9ba2dmtcs.apps.googleusercontent.com';
     if (localStorage.getItem('fl_google_client_id') === '532605028528-mjdiig2f0k6vbfbqeb5a163391u87313.apps.googleusercontent.com') {
       localStorage.removeItem('fl_google_client_id');
+    }
+
+    function normalizeGeminiModel(raw) {
+      const m = String(raw || '').trim();
+      if (!m || m === 'gemini-3.5-flash') return DEFAULT_GEMINI_MODEL;
+      return m;
+    }
+
+    const _CRC_TABLE = (() => {
+      const t = new Uint32Array(256);
+      for (let i = 0; i < 256; i++) {
+        let c = i;
+        for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+        t[i] = c >>> 0;
+      }
+      return t;
+    })();
+
+    function _crc32(bytes) {
+      let crc = 0xFFFFFFFF;
+      for (let i = 0; i < bytes.length; i++) crc = _CRC_TABLE[(crc ^ bytes[i]) & 0xFF] ^ (crc >>> 8);
+      return (crc ^ 0xFFFFFFFF) >>> 0;
+    }
+
+    function buildFlownoteZipBytes(entries) {
+      const enc = new TextEncoder();
+      const localParts = [];
+      const centralParts = [];
+      let offset = 0;
+      entries.forEach(({ name, data }) => {
+        const nameBytes = enc.encode(name);
+        const body = data instanceof Uint8Array ? data : enc.encode(String(data || ''));
+        const crc = _crc32(body);
+
+        const lh = new Uint8Array(30 + nameBytes.length);
+        const lv = new DataView(lh.buffer);
+        lv.setUint32(0, 0x04034B50, true);
+        lv.setUint16(4, 20, true);
+        lv.setUint16(8, 0, true);
+        lv.setUint32(14, crc, true);
+        lv.setUint32(18, body.length, true);
+        lv.setUint32(22, body.length, true);
+        lv.setUint16(26, nameBytes.length, true);
+        lh.set(nameBytes, 30);
+        localParts.push(lh, body);
+
+        const ch = new Uint8Array(46 + nameBytes.length);
+        const cv = new DataView(ch.buffer);
+        cv.setUint32(0, 0x02014B50, true);
+        cv.setUint16(4, 20, true);
+        cv.setUint16(6, 20, true);
+        cv.setUint16(10, 0, true);
+        cv.setUint32(16, crc, true);
+        cv.setUint32(20, body.length, true);
+        cv.setUint32(24, body.length, true);
+        cv.setUint16(28, nameBytes.length, true);
+        cv.setUint32(42, offset, true);
+        ch.set(nameBytes, 46);
+        centralParts.push(ch);
+
+        offset += lh.length + body.length;
+      });
+      const cdSize = centralParts.reduce((s, a) => s + a.length, 0);
+      const eocd = new Uint8Array(22);
+      const ev = new DataView(eocd.buffer);
+      ev.setUint32(0, 0x06054B50, true);
+      ev.setUint16(8, entries.length, true);
+      ev.setUint16(10, entries.length, true);
+      ev.setUint32(12, cdSize, true);
+      ev.setUint32(16, offset, true);
+
+      const total = offset + cdSize + 22;
+      const out = new Uint8Array(total);
+      let pos = 0;
+      localParts.forEach(p => { out.set(p, pos); pos += p.length; });
+      centralParts.forEach(p => { out.set(p, pos); pos += p.length; });
+      out.set(eocd, pos);
+      return out;
+    }
+
+    async function parseFlownoteZipBytes(bytes) {
+      const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      let eocdOffset = -1;
+      for (let i = Math.max(0, bytes.length - 65558); i <= bytes.length - 22; i++) {
+        if (dv.getUint32(i, true) === 0x06054B50) eocdOffset = i;
+      }
+      if (eocdOffset < 0) throw new Error('Archivio .flownote non valido');
+      const totalEntries = dv.getUint16(eocdOffset + 10, true);
+      let cdPos = dv.getUint32(eocdOffset + 16, true);
+      const dec = new TextDecoder();
+      const files = {};
+      for (let idx = 0; idx < totalEntries; idx++) {
+        if (dv.getUint32(cdPos, true) !== 0x02014B50) break;
+        const method = dv.getUint16(cdPos + 10, true);
+        const compSize = dv.getUint32(cdPos + 20, true);
+        const nameLen = dv.getUint16(cdPos + 28, true);
+        const extraLen = dv.getUint16(cdPos + 30, true);
+        const commentLen = dv.getUint16(cdPos + 32, true);
+        const localOff = dv.getUint32(cdPos + 42, true);
+        const fname = dec.decode(bytes.subarray(cdPos + 46, cdPos + 46 + nameLen));
+        cdPos += 46 + nameLen + extraLen + commentLen;
+        if (fname.endsWith('/')) continue;
+
+        const lNameLen = dv.getUint16(localOff + 26, true);
+        const lExtraLen = dv.getUint16(localOff + 28, true);
+        const dataStart = localOff + 30 + lNameLen + lExtraLen;
+        const rawSlice = bytes.subarray(dataStart, dataStart + compSize);
+        if (method === 0) {
+          files[fname] = rawSlice;
+        } else if (method === 8 && typeof DecompressionStream !== 'undefined') {
+          const ds = new DecompressionStream('deflate-raw');
+          const ab = await new Response(new Blob([rawSlice]).stream().pipeThrough(ds)).arrayBuffer();
+          files[fname] = new Uint8Array(ab);
+        }
+      }
+      return files;
     }
 
     const DICTATION_PROMPTS = {
@@ -2813,12 +3113,21 @@
 
       // Auth & Settings
       geminiKey: localStorage.getItem('fl_gemini_key') || '',
+      geminiModel: normalizeGeminiModel(localStorage.getItem('fl_gemini_model') || DEFAULT_GEMINI_MODEL),
       googleClientId: localStorage.getItem('fl_google_client_id') || DEFAULT_GOOGLE_CLIENT_ID,
       googlePickerKey: localStorage.getItem('fl_google_picker_key') || '',
       accessToken: localStorage.getItem('fl_drive_token') || '',
       tokenExpiry: parseInt(localStorage.getItem('fl_drive_expiry') || '0', 10),
       userProfile: JSON.parse(localStorage.getItem('fl_user_profile') || 'null'),
       tokenClient: null,
+
+      // Social / Amici (Supabase)
+      socialAuthMode: 'login',
+      socialTab: 'inbox',
+      socialSession: JSON.parse(localStorage.getItem('fl_social_session') || 'null'),
+      socialInbox: [],
+      socialFriends: { friends: [], incoming: [], outgoing: [] },
+      socialSearchResults: [],
 
       // Recording / Wake Lock
       mediaRecorder: null,
@@ -2846,6 +3155,8 @@
       async init() {
         this.applyTheme(localStorage.getItem('fl_theme') || 'obsidian');
         document.getElementById('geminiKeyInput').value = this.geminiKey;
+        const gmSel = document.getElementById('geminiModelSelect');
+        if (gmSel) gmSel.value = this.geminiModel;
         document.getElementById('googleClientIdInput').value = this.googleClientId;
         document.getElementById('googlePickerKeyInput').value = this.googlePickerKey;
         this.groups = JSON.parse(localStorage.getItem('fl_groups') || '[]');
@@ -2861,6 +3172,8 @@
         this.renderExams();
         this.renderSubjects();
         this.updateDrivePill();
+        this.initSocial();
+        this.renderSettingsChecklist();
         this.initGestures();
         this.initAudioMediaSession();
 
@@ -2916,13 +3229,17 @@
 
       saveSettings() {
         this.geminiKey = document.getElementById('geminiKeyInput').value.trim();
+        const gmSel = document.getElementById('geminiModelSelect');
+        this.geminiModel = normalizeGeminiModel(gmSel ? gmSel.value : DEFAULT_GEMINI_MODEL);
         this.googleClientId = document.getElementById('googleClientIdInput').value.trim();
         this.googlePickerKey = document.getElementById('googlePickerKeyInput').value.trim();
         localStorage.setItem('fl_gemini_key', this.geminiKey);
+        localStorage.setItem('fl_gemini_model', this.geminiModel);
         localStorage.setItem('fl_google_client_id', this.googleClientId);
         localStorage.setItem('fl_google_picker_key', this.googlePickerKey);
         localStorage.setItem('fl_account_cfg_ts', new Date().toISOString());
         this.updateDrivePill();
+        this.renderSettingsChecklist();
         this.pushAccountConfig();
         this.showToast('Impostazioni salvate');
       },
@@ -2945,13 +3262,19 @@
         document.querySelectorAll('[data-nav]').forEach(b => b.classList.toggle('active', b.dataset.nav === env));
         document.getElementById('drawerTriggerBtn').style.display = (env === 'flownotes') ? 'inline-flex' : 'none';
         this.renderBreadcrumb();
+        if (env === 'social') {
+          this.renderSocialView();
+          if (this.isSocialAuthenticated()) this.syncSocialData(false);
+        } else if (env === 'settings') {
+          this.renderSettingsChecklist();
+        }
       },
 
       renderBreadcrumb() {
         const bc = document.getElementById('topbarBreadcrumb');
         if (!bc) return;
         if (this.currentEnv !== 'flownotes') {
-          const titles = { flowtime: 'FlowTime', whis: 'Whis', settings: 'Impostazioni' };
+          const titles = { flowtime: 'FlowTime', whis: 'Whis', social: 'Amici', settings: 'Impostazioni' };
           bc.innerHTML = `<button class="bc-crumb current">${titles[this.currentEnv] || 'FlowLocal'}</button>`;
           return;
         }
@@ -3777,8 +4100,9 @@
         if (!this.geminiKey) throw new Error('Chiave Gemini mancante. Connetti Google Drive o inseriscila in Impostazioni.');
         const body = { contents: [{ role: 'user', parts }] };
         if (systemInstruction) body.systemInstruction = { parts: [{ text: systemInstruction }] };
+        const modelId = normalizeGeminiModel(this.geminiModel || DEFAULT_GEMINI_MODEL);
         const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key=${encodeURIComponent(this.geminiKey)}`,
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(this.geminiKey)}`,
           { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
         );
         const data = await res.json();
@@ -3804,7 +4128,7 @@
           this.showToast('Estrazione OCR con Gemini Vision...');
           const b64 = await this.blobToBase64(file);
           const out = await this.callGemini([
-            { text: 'Estrai il testo, le formule matematiche (in LaTeX $$...$$ o $...$) o tabelle (in Markdow da immagine. Restituisci SOLO il contenuto strutturato senza commenti.' },
+            { text: 'Estrai il testo, le formule matematiche (in LaTeX $$...$$ o $...$) o tabelle (in Markdown) da immagine. Restituisci SOLO il contenuto strutturato senza commenti.' },
             { inlineData: { mimeType: file.type || 'image/jpeg', data: b64 } }
           ]);
           this.insertHtmlAtCursor(this.markdownToHtml(out));
@@ -5030,6 +5354,7 @@
         if (!ok) return;
         try {
           const rootId = await this.ensureDriveFolder('FlowLocal_Sync');
+          const supaCfg = this.getSupabaseConfig();
           const cfgPayload = {
             schema_version: 2,
             updated_at_utc: localStorage.getItem('fl_account_cfg_ts') || new Date().toISOString(),
@@ -5037,6 +5362,10 @@
             gemini_api_key_obf: this.geminiKey ? obfuscateSyncSecret(this.geminiKey) : '',
             theme: localStorage.getItem('fl_theme') || 'obsidian'
           };
+          if (supaCfg.url && supaCfg.anonKey) {
+            cfgPayload.supabase_url = supaCfg.url;
+            cfgPayload.supabase_anon_key_obf = obfuscateSyncSecret(supaCfg.anonKey);
+          }
           await this.upsertDriveFile('account_config.json', rootId, JSON.stringify(cfgPayload, null, 2), 'application/json');
         } catch {
           // silenzioso se offline
@@ -5079,6 +5408,17 @@
             if (remoteCfg.theme && remoteIsNewer) {
               this.applyTheme(remoteCfg.theme);
             }
+            if (remoteCfg.supabase_url && remoteCfg.supabase_anon_key_obf) {
+              const decSupaKey = deobfuscateSyncSecret(remoteCfg.supabase_anon_key_obf);
+              const curUrl = localStorage.getItem('fl_supabase_url') || '';
+              const curKey = localStorage.getItem('fl_supabase_anon_key') || '';
+              if (decSupaKey && (!curUrl || !curKey || remoteIsNewer)) {
+                localStorage.setItem('fl_supabase_url', String(remoteCfg.supabase_url).trim().replace(/\/+$/, ''));
+                localStorage.setItem('fl_supabase_anon_key', decSupaKey.trim());
+                this.initSocial();
+              }
+            }
+            this.renderSettingsChecklist();
           }
           if (this.geminiKey || localStorage.getItem('fl_theme')) {
             await this.upsertDriveFile('account_config.json', rootId, JSON.stringify({
@@ -5413,6 +5753,639 @@
           this.showToast('Nota pubblicata nel gruppo');
         } catch (err) {
           this.showToast('Errore pubblicazione: ' + err.message);
+        }
+      },
+
+      // ---------------- GUIDA CHECKLIST & SEZIONE AMICI (SUPABASE) ----------------
+      renderSettingsChecklist() {
+        const box = document.getElementById('guideChecklistBox');
+        if (!box) return;
+        const driveOk = Boolean(this.accessToken && Date.now() < this.tokenExpiry);
+        const gemOk = Boolean((this.geminiKey || '').trim());
+        const supaOk = this.isSupabaseConfigured();
+        const socAuth = this.isSocialAuthenticated();
+        const isStandalone = window.matchMedia && window.matchMedia('(display-mode: standalone)').matches;
+
+        const rows = [
+          {
+            label: '1. Gemini API Key (AI, Whis, OCR, Audio)',
+            ok: gemOk,
+            status: gemOk ? 'Attiva' : 'Da inserire',
+          },
+          {
+            label: '2. Google Drive Sync (PC ↔ Mobile/Tablet)',
+            ok: driveOk,
+            status: driveOk ? 'Connesso' : 'Opzionale / Offline',
+          },
+          {
+            label: '3. Sezione Amici (@username)',
+            ok: socAuth,
+            status: socAuth ? `@${(this.socialSession && this.socialSession.username) || 'utente'}` : (supaOk ? 'Pronto al login' : 'Cloud da configurare'),
+          },
+          {
+            label: '4. Installata come App su Schermata Home',
+            ok: isStandalone,
+            status: isStandalone ? 'Installata' : 'Apri da Browser (aggiungibile)',
+          },
+        ];
+
+        box.innerHTML = rows.map(r => `
+          <div class="guide-row">
+            <div class="guide-row-left">
+              <span class="pill-dot ${r.ok ? 'ok' : 'warn'}"></span>
+              <span style="font-size:13px; font-weight:600;">${this.esc(r.label)}</span>
+            </div>
+            <span class="muted" style="font-size:12px; font-weight:600;">${this.esc(r.status)}</span>
+          </div>
+        `).join('');
+      },
+
+      getSupabaseConfig() {
+        const url = (localStorage.getItem('fl_supabase_url') || DEFAULT_SUPABASE_URL || '').trim().replace(/\/+$/, '');
+        const anonKey = (localStorage.getItem('fl_supabase_anon_key') || DEFAULT_SUPABASE_ANON_KEY || '').trim();
+        return { url, anonKey };
+      },
+
+      supaPublicHeaders(key, withJson = false) {
+        const h = { apikey: key };
+        if (String(key || '').startsWith('eyJ')) h.Authorization = `Bearer ${key}`;
+        if (withJson) h['Content-Type'] = 'application/json';
+        return h;
+      },
+
+      isSupabaseConfigured() {
+        const cfg = this.getSupabaseConfig();
+        return Boolean(cfg.url.startsWith('http') && cfg.anonKey.length >= 16);
+      },
+
+      isSocialAuthenticated() {
+        return this.isSupabaseConfigured() && Boolean(this.socialSession && this.socialSession.access_token && this.socialSession.user_id);
+      },
+
+      initSocial() {
+        const cfg = this.getSupabaseConfig();
+        const uEl = document.getElementById('socSupaUrlInput');
+        const kEl = document.getElementById('socSupaKeyInput');
+        if (uEl && !uEl.value) uEl.value = cfg.url;
+        if (kEl && !kEl.value) kEl.value = cfg.anonKey;
+        const hash = String(window.location.hash || '');
+        if (hash.includes('type=signup') || hash.includes('type=email')) {
+          try { history.replaceState(null, '', window.location.pathname + window.location.search); } catch {}
+          setTimeout(() => this.showToast('Email confermata con successo! Ora puoi accedere su PC o da qui.'), 300);
+        }
+        this.renderSocialView();
+      },
+
+      setSocialAuthMode(mode, forceAuthView = false) {
+        this.socialAuthMode = mode;
+        const authCard = document.getElementById('socialAuthCard');
+        const dashBox = document.getElementById('socialDashBox');
+        if (forceAuthView && authCard && dashBox) {
+          authCard.style.display = 'flex';
+          dashBox.style.display = 'none';
+        }
+        const isCfg = (mode === 'cfg');
+        document.getElementById('socModeLoginBtn').classList.toggle('active', mode === 'login');
+        document.getElementById('socModeRegBtn').classList.toggle('active', mode === 'register');
+        document.getElementById('socModeCfgBtn').classList.toggle('active', isCfg);
+        document.getElementById('socialCredsBox').style.display = isCfg ? 'none' : 'flex';
+        document.getElementById('socialCfgBox').style.display = isCfg ? 'flex' : 'none';
+        document.getElementById('socialRegExtras').style.display = (mode === 'register') ? 'flex' : 'none';
+        document.getElementById('socSubmitBtn').textContent = (mode === 'register') ? 'Crea Account' : 'Accedi';
+        const st = document.getElementById('socialAuthStatus');
+        if (st) st.textContent = '';
+      },
+
+      async saveSupabaseConfig(testConn = true) {
+        const url = (document.getElementById('socSupaUrlInput').value || '').trim().replace(/\/+$/, '');
+        const key = (document.getElementById('socSupaKeyInput').value || '').trim();
+        localStorage.setItem('fl_supabase_url', url);
+        localStorage.setItem('fl_supabase_anon_key', key);
+        localStorage.setItem('fl_account_cfg_ts', new Date().toISOString());
+        this.pushAccountConfig();
+        this.renderSettingsChecklist();
+        const st = document.getElementById('socialAuthStatus');
+        if (!testConn) return;
+        if (!this.isSupabaseConfigured()) {
+          if (st) st.textContent = 'Inserisci URL valido (https://...) e Anon Key.';
+          return;
+        }
+        if (st) st.textContent = 'Verifica connessione Supabase...';
+        try {
+          const r = await fetch(`${url}/auth/v1/settings`, {
+            headers: this.supaPublicHeaders(key, false)
+          });
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          if (st) st.textContent = 'Connessione a Supabase riuscita!';
+          this.renderSocialView();
+        } catch (err) {
+          if (st) st.textContent = 'Errore connessione Supabase: ' + err.message;
+        }
+      },
+
+      async ensureSocialToken() {
+        if (!this.socialSession || !this.socialSession.access_token) {
+          throw new Error('Effettua prima il login nella sezione Amici.');
+        }
+        const exp = Number(this.socialSession.expires_at || 0);
+        if (exp > 0 && (Date.now() / 1000) >= (exp - 60) && this.socialSession.refresh_token) {
+          const cfg = this.getSupabaseConfig();
+          const r = await fetch(`${cfg.url}/auth/v1/token?grant_type=refresh_token`, {
+            method: 'POST',
+            headers: this.supaPublicHeaders(cfg.anonKey, true),
+            body: JSON.stringify({ refresh_token: this.socialSession.refresh_token })
+          });
+          if (r.ok) {
+            const d = await r.json();
+            this.socialSession.access_token = d.access_token || this.socialSession.access_token;
+            this.socialSession.refresh_token = d.refresh_token || this.socialSession.refresh_token;
+            this.socialSession.expires_at = Math.floor(Date.now() / 1000) + Number(d.expires_in || 3600);
+            localStorage.setItem('fl_social_session', JSON.stringify(this.socialSession));
+          }
+        }
+        return this.socialSession.access_token;
+      },
+
+      async supaRest(path, { method = 'GET', params = null, body = null, prefer = '' } = {}) {
+        const cfg = this.getSupabaseConfig();
+        const token = await this.ensureSocialToken();
+        const q = params ? ('?' + new URLSearchParams(params).toString()) : '';
+        const headers = { apikey: cfg.anonKey, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+        if (prefer) headers.Prefer = prefer;
+        const r = await fetch(`${cfg.url}/rest/v1/${path.replace(/^\/+/, '')}${q}`, {
+          method,
+          headers,
+          body: body !== null ? JSON.stringify(body) : undefined
+        });
+        const txt = await r.text();
+        let parsed = null;
+        try { parsed = txt ? JSON.parse(txt) : null; } catch { parsed = null; }
+        if (!r.ok) {
+          throw new Error((parsed && (parsed.message || parsed.msg || parsed.error_description)) || txt || `HTTP ${r.status}`);
+        }
+        return parsed;
+      },
+
+      async submitSocialAuth() {
+        const st = document.getElementById('socialAuthStatus');
+        if (!this.isSupabaseConfigured()) {
+          if (st) st.textContent = 'Configura prima URL e Anon Key di Supabase.';
+          return this.setSocialAuthMode('cfg');
+        }
+        const email = (document.getElementById('socEmailInput').value || '').trim().toLowerCase();
+        const pw = document.getElementById('socPassInput').value || '';
+        const unameRaw = (document.getElementById('socUsernameInput').value || '').trim().toLowerCase().replace(/^@/, '').replace(/[^a-z0-9_.-]+/g, '').slice(0, 32);
+        const disp = (document.getElementById('socDisplayInput').value || '').trim() || unameRaw;
+        const cfg = this.getSupabaseConfig();
+        const isReg = (this.socialAuthMode === 'register');
+
+        try {
+          if (st) st.textContent = isReg ? 'Registrazione in corso...' : 'Accesso in corso...';
+          if (isReg) {
+            if (!email.includes('@')) throw new Error('Inserisci una email valida');
+            if (pw.length < 6) throw new Error('La password deve avere almeno 6 caratteri');
+            if (unameRaw.length < 3) throw new Error('Username minimo 3 caratteri');
+            const redir = encodeURIComponent(window.location.origin + window.location.pathname);
+            const r = await fetch(`${cfg.url}/auth/v1/signup?redirect_to=${redir}`, {
+              method: 'POST',
+              headers: this.supaPublicHeaders(cfg.anonKey, true),
+              body: JSON.stringify({ email, password: pw, data: { username: unameRaw, display_name: disp } })
+            });
+            const data = await r.json();
+            if (!r.ok) throw new Error(data.msg || data.error_description || data.message || `HTTP ${r.status}`);
+            if (!data.access_token) {
+              if (st) st.textContent = `Account creato per @${unameRaw}! Conferma l'email poi accedi.`;
+              return this.setSocialAuthMode('login');
+            }
+            const uObj = data.user || data;
+            this.socialSession = {
+              user_id: uObj.id,
+              email,
+              username: unameRaw,
+              display_name: disp,
+              avatar_color: '#38BDF8',
+              access_token: data.access_token,
+              refresh_token: data.refresh_token || '',
+              expires_at: Math.floor(Date.now() / 1000) + Number(data.expires_in || 3600)
+            };
+            localStorage.setItem('fl_social_session', JSON.stringify(this.socialSession));
+            await this.supaRest('profiles?on_conflict=id', {
+              method: 'POST',
+              prefer: 'resolution=merge-duplicates,return=representation',
+              body: { id: uObj.id, username: unameRaw, display_name: disp, avatar_color: '#38BDF8' }
+            });
+          } else {
+            const r = await fetch(`${cfg.url}/auth/v1/token?grant_type=password`, {
+              method: 'POST',
+              headers: this.supaPublicHeaders(cfg.anonKey, true),
+              body: JSON.stringify({ email, password: pw })
+            });
+            const data = await r.json();
+            if (!r.ok) throw new Error(data.error_description || data.msg || `HTTP ${r.status}`);
+            const uObj = data.user || {};
+            const meta = uObj.user_metadata || {};
+            this.socialSession = {
+              user_id: uObj.id,
+              email: uObj.email || email,
+              username: meta.username || email.split('@')[0],
+              display_name: meta.display_name || meta.username || email.split('@')[0],
+              avatar_color: '#38BDF8',
+              access_token: data.access_token,
+              refresh_token: data.refresh_token || '',
+              expires_at: Math.floor(Date.now() / 1000) + Number(data.expires_in || 3600)
+            };
+            localStorage.setItem('fl_social_session', JSON.stringify(this.socialSession));
+            const profRows = await this.supaRest('profiles', { params: { id: `eq.${uObj.id}`, select: '*' } }).catch(() => []);
+            if (Array.isArray(profRows) && profRows.length) {
+              this.socialSession.username = profRows[0].username || this.socialSession.username;
+              this.socialSession.display_name = profRows[0].display_name || this.socialSession.display_name;
+              this.socialSession.avatar_color = profRows[0].avatar_color || '#38BDF8';
+              localStorage.setItem('fl_social_session', JSON.stringify(this.socialSession));
+            }
+          }
+          document.getElementById('socPassInput').value = '';
+          this.renderSocialView();
+          this.renderSettingsChecklist();
+          await this.syncSocialData(false);
+          this.showToast(`Connesso come @${this.socialSession.username}`);
+        } catch (err) {
+          if (st) st.textContent = err.message;
+        }
+      },
+
+      signOutSocial() {
+        this.socialSession = null;
+        this.socialInbox = [];
+        this.socialFriends = { friends: [], incoming: [], outgoing: [] };
+        this.socialSearchResults = [];
+        localStorage.removeItem('fl_social_session');
+        this.renderSocialView();
+        this.renderSettingsChecklist();
+      },
+
+      setSocialTab(tab) {
+        this.socialTab = tab;
+        document.getElementById('socTabInbox').classList.toggle('active', tab === 'inbox');
+        document.getElementById('socTabFriends').classList.toggle('active', tab === 'friends');
+        document.getElementById('socTabSend').classList.toggle('active', tab === 'send');
+        document.getElementById('socSearchCard').style.display = (tab === 'friends') ? 'flex' : 'none';
+        document.getElementById('socSendCard').style.display = (tab === 'send') ? 'flex' : 'none';
+        this.renderSocialList();
+      },
+
+      renderSocialView() {
+        const badge = document.getElementById('socialHeaderBadge');
+        const authCard = document.getElementById('socialAuthCard');
+        const dashBox = document.getElementById('socialDashBox');
+        if (!authCard || !dashBox) return;
+
+        if (this.isSocialAuthenticated()) {
+          const s = this.socialSession;
+          if (badge) badge.textContent = `@${s.username}`;
+          authCard.style.display = 'none';
+          dashBox.style.display = 'flex';
+          document.getElementById('socProfileName').textContent = `${s.display_name || s.username} (@${s.username})`;
+          document.getElementById('socProfileEmail').textContent = s.email || '';
+          const av = document.getElementById('socProfileAvatar');
+          av.textContent = (s.display_name || s.username || 'U')[0].toUpperCase();
+          av.style.background = s.avatar_color || '#38BDF8';
+          this.setSocialTab(this.socialTab || 'inbox');
+        } else {
+          if (badge) badge.textContent = this.isSupabaseConfigured() ? 'Pronto al login' : 'Da configurare';
+          authCard.style.display = 'flex';
+          dashBox.style.display = 'none';
+          this.setSocialAuthMode(this.isSupabaseConfigured() ? (this.socialAuthMode === 'register' ? 'register' : 'login') : 'cfg');
+        }
+      },
+
+      async syncSocialData(showToast = false) {
+        if (!this.isSocialAuthenticated()) return;
+        const myId = this.socialSession.user_id;
+        try {
+          const [inboxRows, frRows] = await Promise.all([
+            this.supaRest('shared_notes', {
+              params: { recipient_id: `eq.${myId}`, order: 'created_at.desc', limit: '40' }
+            }),
+            this.supaRest('friendships', {
+              params: { or: `(requester_id.eq.${myId},addressee_id.eq.${myId})`, order: 'updated_at.desc' }
+            })
+          ]);
+
+          const peerIds = new Set();
+          (inboxRows || []).forEach(r => { if (r.sender_id) peerIds.add(r.sender_id); });
+          (frRows || []).forEach(f => {
+            if (f.requester_id && f.requester_id !== myId) peerIds.add(f.requester_id);
+            if (f.addressee_id && f.addressee_id !== myId) peerIds.add(f.addressee_id);
+          });
+
+          const profMap = {};
+          if (peerIds.size) {
+            const idsStr = `(${Array.from(peerIds).join(',')})`;
+            const profs = await this.supaRest('profiles', { params: { id: `in.${idsStr}`, select: '*' } }).catch(() => []);
+            (profs || []).forEach(p => { profMap[p.id] = p; });
+          }
+
+          this.socialInbox = (inboxRows || []).map(r => ({
+            ...r,
+            peer: profMap[r.sender_id] || { username: 'utente', display_name: 'Utente', avatar_color: '#38BDF8' }
+          }));
+
+          const friends = [], incoming = [], outgoing = [];
+          (frRows || []).forEach(f => {
+            const otherId = (f.requester_id === myId) ? f.addressee_id : f.requester_id;
+            const peer = profMap[otherId] || { id: otherId, username: 'utente', display_name: 'Utente', avatar_color: '#38BDF8' };
+            const item = { ...f, peer };
+            if (f.status === 'accepted') friends.push(item);
+            else if (f.status === 'pending' && f.addressee_id === myId) incoming.push(item);
+            else if (f.status === 'pending') outgoing.push(item);
+          });
+          this.socialFriends = { friends, incoming, outgoing };
+          this.renderSocialList();
+          if (showToast) this.showToast('Inbox & Amici aggiornati');
+        } catch (err) {
+          if (showToast) this.showToast('Errore Amici: ' + err.message);
+        }
+      },
+
+      renderSocialList() {
+        const box = document.getElementById('socialListBox');
+        if (!box) return;
+        const tab = this.socialTab || 'inbox';
+
+        if (tab === 'send') {
+          const noteSel = document.getElementById('socSendNoteSelect');
+          const frSel = document.getElementById('socSendFriendSelect');
+          const activeNotes = this.notes.filter(n => !n.trashed);
+          if (noteSel) {
+            noteSel.innerHTML = activeNotes.length
+              ? activeNotes.map(n => `<option value="${this.esc(n.id)}">${this.esc(n.title || 'Senza titolo')} (${this.esc(n.subject || 'Generale')})</option>`).join('')
+              : '<option value="">Nessuna nota disponibile</option>';
+          }
+          if (frSel) {
+            frSel.innerHTML = this.socialFriends.friends.length
+              ? this.socialFriends.friends.map(f => `<option value="${this.esc(f.peer.id)}">${this.esc(f.peer.display_name || f.peer.username)} (@${this.esc(f.peer.username)})</option>`).join('')
+              : '<option value="">Aggiungi prima un amico</option>';
+          }
+          box.innerHTML = '';
+          return;
+        }
+
+        if (tab === 'inbox') {
+          if (!this.socialInbox.length) {
+            box.innerHTML = '<div class="card"><p class="muted">Nessuna nota ricevuta al momento.</p></div>';
+            return;
+          }
+          box.innerHTML = this.socialInbox.map((item, i) => `
+            <div class="card">
+              <div class="card-header">
+                <div class="card-title">${this.esc(item.note_title || 'Nota condivisa')}</div>
+                <span class="pill-badge">${this.esc(item.subject || 'Generale')}</span>
+              </div>
+              <div class="muted">Da <strong>@${this.esc(item.peer.username)}</strong>${item.message ? ' — ' + this.esc(item.message) : ''}</div>
+              ${item.preview_text ? `<div style="font-size:13px; color:var(--text-muted);">${this.esc(item.preview_text)}</div>` : ''}
+              <div class="row">
+                <button class="btn btn-primary btn-sm" onclick="app.importSharedNoteToPwa(${i})">Importa nel Quaderno</button>
+                <button class="btn btn-sm" onclick="app.deleteSharedNote('${this.esc(item.id)}')">Elimina</button>
+              </div>
+            </div>
+          `).join('');
+          return;
+        }
+
+        const parts = [];
+        if (this.socialSearchResults.length) {
+          parts.push('<div class="muted" style="font-weight:700;">Risultati ricerca</div>');
+          this.socialSearchResults.forEach(u => {
+            parts.push(`
+              <div class="card">
+                <div class="row" style="justify-content:space-between;">
+                  <div><strong>${this.esc(u.display_name || u.username)}</strong> <span class="muted">@${this.esc(u.username)}</span></div>
+                  <button class="btn btn-primary btn-sm" onclick="app.sendFriendRequest('${this.esc(u.id)}')">Aggiungi amico</button>
+                </div>
+              </div>
+            `);
+          });
+        }
+        if (this.socialFriends.incoming.length) {
+          parts.push('<div class="muted" style="font-weight:700;">Richieste ricevute</div>');
+          this.socialFriends.incoming.forEach(f => {
+            parts.push(`
+              <div class="card">
+                <div class="row" style="justify-content:space-between;">
+                  <div><strong>${this.esc(f.peer.display_name || f.peer.username)}</strong> <span class="muted">@${this.esc(f.peer.username)}</span></div>
+                  <div class="row">
+                    <button class="btn btn-primary btn-sm" onclick="app.respondFriendRequest('${this.esc(f.id)}', 'accepted')">Accetta</button>
+                    <button class="btn btn-sm" onclick="app.respondFriendRequest('${this.esc(f.id)}', 'declined')">Rifiuta</button>
+                  </div>
+                </div>
+              </div>
+            `);
+          });
+        }
+        parts.push(`<div class="muted" style="font-weight:700;">Amici (${this.socialFriends.friends.length})</div>`);
+        if (!this.socialFriends.friends.length) {
+          parts.push('<div class="card"><p class="muted">Nessun amico ancora. Cerca un @username qui sopra.</p></div>');
+        } else {
+          this.socialFriends.friends.forEach(f => {
+            parts.push(`
+              <div class="card">
+                <div class="row" style="justify-content:space-between;">
+                  <div><strong>${this.esc(f.peer.display_name || f.peer.username)}</strong> <span class="muted">@${this.esc(f.peer.username)}</span></div>
+                  <button class="btn btn-sm" onclick="app.setSocialTab('send')">Invia Nota</button>
+                </div>
+              </div>
+            `);
+          });
+        }
+        box.innerHTML = parts.join('');
+      },
+
+      async searchSocialUsers() {
+        const q = (document.getElementById('socFriendSearchInput').value || '').trim().replace(/^@/, '').toLowerCase();
+        if (q.length < 2) return this.showToast('Inserisci almeno 2 caratteri');
+        try {
+          const myId = this.socialSession.user_id;
+          const rows = await this.supaRest('profiles', {
+            params: { or: `(username.ilike.*${q}*,display_name.ilike.*${q}*)`, limit: '12', select: '*' }
+          });
+          this.socialSearchResults = (rows || []).filter(u => u.id !== myId);
+          this.renderSocialList();
+          if (!this.socialSearchResults.length) this.showToast('Nessun utente trovato');
+        } catch (err) {
+          this.showToast('Errore ricerca: ' + err.message);
+        }
+      },
+
+      async sendFriendRequest(targetId) {
+        try {
+          await this.supaRest('friendships', {
+            method: 'POST',
+            body: { requester_id: this.socialSession.user_id, addressee_id: targetId, status: 'pending' }
+          });
+          this.socialSearchResults = [];
+          this.showToast('Richiesta di amicizia inviata');
+          await this.syncSocialData(false);
+        } catch (err) {
+          this.showToast('Errore richiesta: ' + err.message);
+        }
+      },
+
+      async respondFriendRequest(friendshipId, status) {
+        try {
+          await this.supaRest('friendships', {
+            method: 'PATCH',
+            params: { id: `eq.${friendshipId}` },
+            body: { status, updated_at: new Date().toISOString() }
+          });
+          this.showToast(status === 'accepted' ? 'Amicizia accettata' : 'Richiesta rifiutata');
+          await this.syncSocialData(false);
+        } catch (err) {
+          this.showToast('Errore aggiornamento: ' + err.message);
+        }
+      },
+
+      async importSharedNoteToPwa(index) {
+        const rec = this.socialInbox[index];
+        if (!rec) return;
+        try {
+          let rawBytes = null;
+          if (rec.bundle_storage_path) {
+            const cfg = this.getSupabaseConfig();
+            const token = await this.ensureSocialToken();
+            const r = await fetch(`${cfg.url}/storage/v1/object/note-bundles/${rec.bundle_storage_path}`, {
+              headers: { apikey: cfg.anonKey, Authorization: `Bearer ${token}` }
+            });
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            rawBytes = new Uint8Array(await r.arrayBuffer());
+          } else if (rec.bundle_b64) {
+            const bin = atob(rec.bundle_b64);
+            rawBytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) rawBytes[i] = bin.charCodeAt(i);
+          }
+
+          let title = rec.note_title || 'Nota condivisa';
+          let subject = rec.subject || 'Condivise';
+          let mdBody = rec.preview_text || '';
+          if (rawBytes) {
+            const files = await parseFlownoteZipBytes(rawBytes);
+            const dec = new TextDecoder();
+            if (files['manifest.json']) {
+              try {
+                const man = JSON.parse(dec.decode(files['manifest.json']));
+                if (man.title) title = man.title;
+                if (man.subject) subject = man.subject;
+              } catch {}
+            }
+            if (files['note.md']) {
+              mdBody = dec.decode(files['note.md']);
+              // Inline media images as data URLs for seamless mobile/tablet display
+              for (const [arcPath, fBytes] of Object.entries(files)) {
+                if (arcPath.startsWith('media/')) {
+                  const ext = arcPath.split('.').pop().toLowerCase();
+                  const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : (ext === 'webp' ? 'image/webp' : 'image/png');
+                  let bin = '';
+                  for (let k = 0; k < fBytes.length; k++) bin += String.fromCharCode(fBytes[k]);
+                  const dataUrl = `data:${mime};base64,${btoa(bin)}`;
+                  mdBody = mdBody.split(`(${arcPath})`).join(`(${dataUrl})`);
+                }
+              }
+            }
+          }
+
+          const newId = 'pwa_' + Date.now();
+          this.notes.unshift({
+            id: newId,
+            title,
+            subject,
+            content_markdown: mdBody,
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+            trashed: false
+          });
+          await this.idbSet('notes', this.notes);
+          await this.supaRest('shared_notes', {
+            method: 'PATCH',
+            params: { id: `eq.${rec.id}` },
+            body: { is_read: true, imported_locally: true }
+          }).catch(() => {});
+          this.renderDrawer();
+          this.switchEnv('flownotes');
+          this.openNoteEditor(newId);
+          this.showToast('Nota importata nel Quaderno');
+        } catch (err) {
+          this.showToast('Errore importazione: ' + err.message);
+        }
+      },
+
+      async deleteSharedNote(sharedId) {
+        try {
+          await this.supaRest('shared_notes', { method: 'DELETE', params: { id: `eq.${sharedId}` } });
+          this.socialInbox = this.socialInbox.filter(x => x.id !== sharedId);
+          this.renderSocialList();
+          this.showToast('Nota rimossa');
+        } catch (err) {
+          this.showToast('Errore eliminazione: ' + err.message);
+        }
+      },
+
+      async sendNoteToFriend() {
+        const noteId = document.getElementById('socSendNoteSelect').value;
+        const recipientId = document.getElementById('socSendFriendSelect').value;
+        const msg = (document.getElementById('socSendMsgInput').value || '').trim();
+        const note = this.notes.find(n => String(n.id) === String(noteId));
+        if (!note) return this.showToast('Seleziona una nota');
+        if (!recipientId) return this.showToast('Seleziona un amico');
+
+        const s = this.socialSession;
+        const md = String(note.content_markdown || '');
+        const preview = md.replace(/\s+/g, ' ').trim().slice(0, 180);
+        const manifest = {
+          format: 'flownote',
+          version: 1,
+          exported_at_utc: new Date().toISOString(),
+          title: note.title || 'Nota condivisa',
+          subject: note.subject || 'Generale',
+          topic: note.subject || 'Generale',
+          note_type: 'appunto',
+          tags: '',
+          sender_username: s.username || '',
+          sender_display_name: s.display_name || s.username || '',
+          message: msg,
+          preview_text: preview,
+          media_count: 0,
+          attachment_count: 0
+        };
+        const zipBytes = buildFlownoteZipBytes([
+          { name: 'manifest.json', data: JSON.stringify(manifest, null, 2) },
+          { name: 'note.md', data: md }
+        ]);
+        let bin = '';
+        for (let i = 0; i < zipBytes.length; i++) bin += String.fromCharCode(zipBytes[i]);
+        const bundleB64 = btoa(bin);
+
+        try {
+          await this.supaRest('shared_notes', {
+            method: 'POST',
+            body: {
+              sender_id: s.user_id,
+              recipient_id: recipientId,
+              note_title: manifest.title,
+              subject: manifest.subject,
+              topic: manifest.topic,
+              note_type: 'appunto',
+              message: msg,
+              preview_text: preview,
+              media_count: 0,
+              attachment_count: 0,
+              bundle_storage_path: '',
+              bundle_b64: bundleB64
+            }
+          });
+          document.getElementById('socSendMsgInput').value = '';
+          this.showToast('Nota .flownote inviata!');
+          this.setSocialTab('inbox');
+        } catch (err) {
+          this.showToast('Errore invio: ' + err.message);
         }
       },
 

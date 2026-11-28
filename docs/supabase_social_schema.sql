@@ -172,3 +172,41 @@ create policy "Owner delete note bundles"
     on storage.objects for delete
     to authenticated
     using (bucket_id = 'note-bundles' and owner = auth.uid());
+
+-- 5. PERMESSI ESPLICITI POSTGREST (NECESSARI CON CHIAVI PUBLISHABLE / NUOVI PROGETTI)
+grant usage on schema public to anon, authenticated;
+grant select, insert, update, delete on table public.profiles to authenticated;
+grant select, insert, update, delete on table public.friendships to authenticated;
+grant select, insert, update, delete on table public.shared_notes to authenticated;
+
+-- 6. TRIGGER AUTOMATICO PROFILO ALLA REGISTRAZIONE
+create or replace function public.handle_new_flowlocal_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+    v_uname text;
+    v_disp text;
+begin
+    v_uname := lower(regexp_replace(coalesce(new.raw_user_meta_data->>'username', split_part(coalesce(new.email, ''), '@', 1), ''), '[^a-z0-9_.-]+', '', 'g'));
+    if length(v_uname) < 3 then
+        v_uname := 'user_' || substr(replace(new.id::text, '-', ''), 1, 8);
+    end if;
+    v_uname := substr(v_uname, 1, 32);
+    v_disp := coalesce(nullif(trim(new.raw_user_meta_data->>'display_name'), ''), v_uname);
+
+    insert into public.profiles (id, username, display_name, avatar_color)
+    values (new.id, v_uname, v_disp, '#38BDF8')
+    on conflict (id) do nothing;
+    return new;
+exception when others then
+    return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created_flowlocal on auth.users;
+create trigger on_auth_user_created_flowlocal
+    after insert on auth.users
+    for each row execute procedure public.handle_new_flowlocal_user();

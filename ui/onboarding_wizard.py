@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from core.hardware_profiler import detect_hardware, get_active_profile
 from core.logging_config import APP_VERSION
 from database import db
 from ui.icons import apply_win11_titlebar, get_icon
@@ -84,6 +85,7 @@ class OnboardingWizardDialog(QDialog):
         reading_mode: bool = False,
         on_theme_selected: Optional[Callable[[str], None]] = None,
         on_open_settings: Optional[Callable[[int], None]] = None,
+        on_open_setup_guide: Optional[Callable[[], None]] = None,
         ollama_detected: bool = False,
     ):
         super().__init__(parent)
@@ -91,6 +93,7 @@ class OnboardingWizardDialog(QDialog):
         self._reading_mode = reading_mode
         self._on_theme_selected = on_theme_selected
         self._on_open_settings = on_open_settings
+        self._on_open_setup_guide = on_open_setup_guide
         self._ollama_detected = ollama_detected
         self._selected_profile = (db.get_setting(_SETTING_USER_PROFILE, "student") or "student").strip()
 
@@ -300,24 +303,31 @@ class OnboardingWizardDialog(QDialog):
         lay.setSpacing(10)
 
         gemini_ok = bool((db.get_setting("gemini_api_key", "") or "").strip())
+        hw = detect_hardware()
+        prof = get_active_profile()
         checks = (
             (
-                "Motore Acustico (Faster-Whisper)",
-                "GPU NVIDIA CUDA rilevata — trascrizione ultra-rapida in float16." if GPU_AVAILABLE else "Modalità CPU attiva (nessuna GPU CUDA rilevata).",
-                "GPU" if GPU_AVAILABLE else "CPU",
-                "#10B981" if GPU_AVAILABLE else "#38BDF8",
+                f"Profilo Hardware ({prof.tier.value.upper()}) & Voce",
+                f"{prof.badge_text} · Trascrizione: "
+                + (
+                    "Cloud Gemini Audio (0 MB RAM)"
+                    if (not hw.has_cuda and gemini_ok and prof.tier.value == "eco")
+                    else f"Faster-Whisper '{prof.whisper_model}' ({prof.whisper_device})"
+                ),
+                prof.tier.value.upper(),
+                "#10B981" if hw.has_cuda else "#38BDF8",
             ),
             (
                 "Motore LLM Locale (Ollama)",
-                "Ollama è attivo e pronto per il raffinamento offline al 100%." if self._ollama_detected else "Ollama non rilevato in questo momento: puoi avviarlo oppure usare Gemini Cloud.",
-                "Online" if self._ollama_detected else "Offline",
-                "#10B981" if self._ollama_detected else "#F59E0B",
+                "Ollama è attivo e pronto per il raffinamento offline al 100%." if self._ollama_detected else "Ollama non rilevato: su portatili leggeri NON serve, usa Gemini Cloud gratuito.",
+                "Online" if self._ollama_detected else "Opzionale",
+                "#10B981" if self._ollama_detected else "#94A3B8",
             ),
             (
-                "Gemini API Cloud (Opzionale / Fallback)",
-                "Chiave API Gemini configurata." if gemini_ok else "Non configurata. Puoi aggiungere una chiave gratuita da Impostazioni → Motore AI.",
-                "Pronta" if gemini_ok else "Opzionale",
-                "#10B981" if gemini_ok else "#94A3B8",
+                "Gemini API Cloud (Gratuita — PC leggeri & Mobile)",
+                "Chiave API Gemini configurata." if gemini_ok else "Consigliata su PC non potenti e obbligatoria su Telefono/Tablet. Ottienila gratis in 30s.",
+                "Pronta" if gemini_ok else "Consigliata",
+                "#10B981" if gemini_ok else "#F59E0B",
             ),
         )
 
@@ -349,18 +359,31 @@ class OnboardingWizardDialog(QDialog):
             row.addWidget(bl, 0, Qt.AlignmentFlag.AlignVCenter)
             lay.addWidget(card)
 
-        if self._on_open_settings is not None:
+        if self._on_open_settings is not None or self._on_open_setup_guide is not None:
             btn_row = QHBoxLayout()
-            cfg_btn = QPushButton("Apri Impostazioni Motore AI / Google")
-            cfg_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            cfg_btn.setMinimumHeight(34)
-            cfg_btn.setStyleSheet(
-                f"QPushButton {{ background-color: {pal['btn_bg']}; color: {pal['btn_text']};"
-                f" border: 1px solid {pal['btn_border']}; border-radius: 8px; padding: 0 14px; font-size: 12px; }}"
-                f"QPushButton:hover {{ background-color: {pal['btn_hover_bg']}; }}"
-            )
-            cfg_btn.clicked.connect(lambda: (self._finish(), self._on_open_settings(2)))
-            btn_row.addWidget(cfg_btn)
+            btn_row.setSpacing(8)
+            if self._on_open_setup_guide is not None:
+                guide_btn = QPushButton("Guida Completa Servizi (API, Amici, Telefono)")
+                guide_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                guide_btn.setMinimumHeight(34)
+                guide_btn.setStyleSheet(
+                    f"QPushButton {{ background-color: {pal['btn_bg']}; color: {pal['btn_text']};"
+                    f" border: 1px solid {pal['btn_border']}; border-radius: 8px; padding: 0 14px; font-size: 12px; }}"
+                    f"QPushButton:hover {{ background-color: {pal['btn_hover_bg']}; }}"
+                )
+                guide_btn.clicked.connect(lambda: (self._finish(), self._on_open_setup_guide()))
+                btn_row.addWidget(guide_btn)
+            if self._on_open_settings is not None:
+                cfg_btn = QPushButton("Impostazioni Motore AI")
+                cfg_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                cfg_btn.setMinimumHeight(34)
+                cfg_btn.setStyleSheet(
+                    f"QPushButton {{ background-color: {pal['btn_bg']}; color: {pal['btn_text']};"
+                    f" border: 1px solid {pal['btn_border']}; border-radius: 8px; padding: 0 14px; font-size: 12px; }}"
+                    f"QPushButton:hover {{ background-color: {pal['btn_hover_bg']}; }}"
+                )
+                cfg_btn.clicked.connect(lambda: (self._finish(), self._on_open_settings(1)))
+                btn_row.addWidget(cfg_btn)
             btn_row.addStretch(1)
             lay.addLayout(btn_row)
 

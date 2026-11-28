@@ -26,7 +26,7 @@ from export_linux_bundle import (
 )
 
 PACKAGE_NAME = "flowlocal"
-PACKAGE_VERSION = "0.1.0"
+PACKAGE_VERSION = "3.3.0"
 PACKAGE_ARCH = "amd64"
 DIST_DIR = PROJECT_ROOT / "dist"
 OUTPUT_DEB = DIST_DIR / f"{PACKAGE_NAME}_{PACKAGE_VERSION}_{PACKAGE_ARCH}.deb"

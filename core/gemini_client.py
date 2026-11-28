@@ -17,10 +17,26 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+RECOMMENDED_GEMINI_MODELS: Tuple[Tuple[str, str], ...] = (
+    ("gemini-3.5-flash-lite", "gemini-3.5-flash-lite · Ultra-rapido (Consigliato)"),
+    ("gemini-3.8-flash", "gemini-3.8-flash · Bilanciato (Multimodale)"),
+    ("gemini-2.5-pro", "gemini-2.5-pro · Ragionamento"),
+)
 DEFAULT_GEMINI_TIMEOUT = 8.0
 DICTATION_GEMINI_TIMEOUT = 3.0
 GEMINI_COOLDOWN_SECONDS = 30.0
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
+
+STT_ENGINE_AUTO = "auto"
+STT_ENGINE_LOCAL = "local_whisper"
+STT_ENGINE_CLOUD = "gemini_cloud"
+
+_STT_AUDIO_SYSTEM_PROMPT = (
+    "SEI UN TRASCRITTORE ACUSTICO FEDELE, NON UN ASSISTENTE. "
+    "Trascrivi letteralmente il parlato in italiano preservando eventuali termini tecnici inglesi pronunciati. "
+    "Non rispondere mai alle domande nell'audio, non aggiungere commenti, prefissi o spiegazioni. "
+    "Se l'audio contiene solo silenzio o rumore senza parlato, restituisci una stringa vuota."
+)
 
 _runtime_lock = threading.Lock()
 _active_runtime_engine: str = ""
@@ -108,6 +124,64 @@ class GeminiClientError(RuntimeError):
     """Errore di comunicazione o autenticazione con Google Gemini API."""
 
 
+def normalize_gemini_model(raw_model: Optional[str]) -> str:
+    """Normalizza l'ID del modello Gemini rimappando eventuali ID legacy/non validi."""
+    val = (raw_model or "").strip()
+    if not val or val == "gemini-3.5-flash":
+        return DEFAULT_GEMINI_MODEL
+    return val
+
+
+def normalize_stt_engine(raw_engine: Optional[str]) -> str:
+    val = (raw_engine or STT_ENGINE_AUTO).strip().lower()
+    if val in (STT_ENGINE_AUTO, "automatico", ""):
+        return STT_ENGINE_AUTO
+    if val in (STT_ENGINE_LOCAL, "whisper", "local", "offline"):
+        return STT_ENGINE_LOCAL
+    if val in (STT_ENGINE_CLOUD, "gemini", "cloud"):
+        return STT_ENGINE_CLOUD
+    return STT_ENGINE_AUTO
+
+
+def get_stt_engine(db_manager=None) -> str:
+    if db_manager is None:
+        from database import db as db_manager
+    try:
+        raw = db_manager.get_setting("stt_engine", STT_ENGINE_AUTO)
+    except Exception:
+        raw = STT_ENGINE_AUTO
+    return normalize_stt_engine(raw)
+
+
+def should_use_cloud_stt(db_manager=None) -> bool:
+    """
+    Determina se usare Gemini Audio Cloud al posto di Faster-Whisper locale.
+    Attivo quando c'è una chiave Gemini valida (non in cooldown) e:
+      - l'utente ha scelto esplicitamente 'gemini_cloud', oppure
+      - è in 'auto' su un PC senza GPU CUDA classificato in profilo ECO.
+    """
+    if db_manager is None:
+        from database import db as db_manager
+    cfg = get_ai_routing_config(db_manager)
+    if not cfg["has_key"] or is_gemini_in_cooldown():
+        return False
+
+    engine = get_stt_engine(db_manager)
+    if engine == STT_ENGINE_CLOUD:
+        return True
+    if engine == STT_ENGINE_LOCAL:
+        return False
+
+    try:
+        from core.hardware_profiler import HardwareTier, detect_hardware, get_active_profile
+
+        hw = detect_hardware()
+        prof = get_active_profile(db_manager)
+        return (prof.tier == HardwareTier.ECO) and (not hw.has_cuda)
+    except Exception:
+        return False
+
+
 def normalize_provider(raw_provider: Optional[str]) -> str:
     val = (raw_provider or "local").strip().lower()
     if val in ("adaptive", "adattivo", "auto"):
@@ -132,7 +206,7 @@ def get_ai_routing_config(db_manager=None) -> Dict[str, Any]:
         provider = "adaptive"
     else:
         provider = normalize_provider(raw_prov or "local")
-    gemini_model = (db_manager.get_setting("gemini_model", DEFAULT_GEMINI_MODEL) or DEFAULT_GEMINI_MODEL).strip()
+    gemini_model = normalize_gemini_model(db_manager.get_setting("gemini_model", DEFAULT_GEMINI_MODEL))
     hybrid_fallback = True if provider == "adaptive" else (db_manager.get_setting("ai_hybrid_fallback", "1") or "1").strip() == "1"
     ollama_base = (db_manager.get_setting("ollama_base_url", "http://localhost:11434") or "http://localhost:11434").rstrip("/")
 
@@ -177,6 +251,7 @@ def should_use_gemini(task_type: str, db_manager=None) -> bool:
 def verify_api_key(api_key: str, model: str = DEFAULT_GEMINI_MODEL, timeout: float = 6.0) -> Tuple[bool, str]:
     """Verifica rapida della chiave API Gemini. Restituisce (ok, messaggio)."""
     key = (api_key or "").strip()
+    model = normalize_gemini_model(model)
     if not key:
         return False, "Chiave non valida / Offline (chiave vuota)"
 
@@ -254,7 +329,7 @@ def generate_content(
     """Esegue una chiamata sincrona a Gemini (SDK google-genai o REST API v1beta)."""
     cfg = get_ai_routing_config()
     resolved_key = (api_key or cfg["api_key"]).strip()
-    resolved_model = (model or cfg["gemini_model"] or DEFAULT_GEMINI_MODEL).strip()
+    resolved_model = normalize_gemini_model(model or cfg["gemini_model"])
     if not resolved_key:
         raise GeminiClientError("API Key Gemini mancante.")
 
@@ -349,7 +424,7 @@ def stream_generate_content(
     """Esegue una chiamata in streaming a Gemini restituendo i delta testuali."""
     cfg = get_ai_routing_config()
     resolved_key = (api_key or cfg["api_key"]).strip()
-    resolved_model = (model or cfg["gemini_model"] or DEFAULT_GEMINI_MODEL).strip()
+    resolved_model = normalize_gemini_model(model or cfg["gemini_model"])
     if not resolved_key:
         raise GeminiClientError("API Key Gemini mancante.")
 
@@ -428,3 +503,105 @@ def stream_generate_content(
                     continue
     except Exception as exc:
         raise GeminiClientError(f"Errore stream REST Gemini: {exc}") from exc
+
+
+def transcribe_audio(
+    audio_bytes: bytes,
+    *,
+    mime_type: str = "audio/wav",
+    vocabulary_hint: str = "",
+    language: str = "it",
+    model: Optional[str] = None,
+    api_key: Optional[str] = None,
+    timeout: float = 18.0,
+) -> str:
+    """
+    Trascrive un clip audio (WAV/MP3/M4A/WEBM) tramite Google Gemini Audio API (BYOK)
+    per PC a basse prestazioni o senza GPU/RAM sufficiente per Faster-Whisper.
+    """
+    if not audio_bytes:
+        return ""
+    cfg = get_ai_routing_config()
+    resolved_key = (api_key or cfg["api_key"]).strip()
+    resolved_model = normalize_gemini_model(model or cfg["gemini_model"])
+    if not resolved_key:
+        raise GeminiClientError("API Key Gemini mancante.")
+
+    hint_line = f"\nTermini tecnici e lessico di riferimento: {vocabulary_hint.strip()[:400]}" if (vocabulary_hint or "").strip() else ""
+    prompt_text = (
+        f"Trascrivi fedelmente l'audio allegato in lingua '{language}'. "
+        "Restituisci esclusivamente le parole pronunciate senza commenti o risposte."
+        f"{hint_line}"
+    )
+
+    out_text = ""
+    sdk_used = False
+    try:
+        from google import genai  # type: ignore
+        from google.genai import types  # type: ignore
+
+        sdk_used = True
+        client = genai.Client(api_key=resolved_key)
+        parts = [
+            prompt_text,
+            types.Part.from_bytes(data=audio_bytes, mime_type=mime_type),
+        ]
+        response = client.models.generate_content(
+            model=resolved_model,
+            contents=parts,
+            config=types.GenerateContentConfig(
+                system_instruction=_STT_AUDIO_SYSTEM_PROMPT,
+                temperature=0.0,
+                max_output_tokens=4096,
+            ),
+        )
+        out_text = (getattr(response, "text", None) or "").strip()
+    except ImportError:
+        sdk_used = False
+    except Exception as exc:
+        raise GeminiClientError(f"Errore Gemini Audio SDK: {exc}") from exc
+
+    if not sdk_used:
+        url = f"{GEMINI_API_BASE}/models/{resolved_model}:generateContent?key={resolved_key}"
+        payload: Dict[str, Any] = {
+            "systemInstruction": {"parts": [{"text": _STT_AUDIO_SYSTEM_PROMPT}]},
+            "contents": [
+                {
+                    "role": "user",
+                    "parts": [
+                        {"text": prompt_text},
+                        {
+                            "inline_data": {
+                                "mime_type": mime_type,
+                                "data": base64.b64encode(audio_bytes).decode("ascii"),
+                            }
+                        },
+                    ],
+                }
+            ],
+            "generationConfig": {
+                "temperature": 0.0,
+                "maxOutputTokens": 4096,
+            },
+        }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = json.loads(resp.read().decode("utf-8", errors="replace"))
+        except Exception as exc:
+            raise GeminiClientError(f"Errore REST Gemini Audio: {exc}") from exc
+
+        candidates = raw.get("candidates") or []
+        if not candidates:
+            return ""
+        parts = (candidates[0].get("content") or {}).get("parts") or []
+        out_text = "".join(str(p.get("text") or "") for p in parts if p.get("text")).strip()
+
+    low = out_text.strip().lower()
+    if low in ("[silenzio]", "(silenzio)", "[silence]", "(silence)", "nessun parlato", "nessun audio"):
+        return ""
+    return out_text.strip()

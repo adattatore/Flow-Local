@@ -9,6 +9,7 @@ Supporta:
 - Trascrizione affidabile a zero ritardo (senza falsi keyup)
 """
 
+import io
 import os
 import re
 import sys
@@ -56,11 +57,15 @@ from core.hardware_profiler import get_active_profile
 from core.gemini_client import (
     DEFAULT_GEMINI_TIMEOUT,
     DICTATION_GEMINI_TIMEOUT,
+    STT_ENGINE_CLOUD,
     generate_content as gemini_generate_content,
     get_ai_routing_config,
+    get_stt_engine,
     mark_gemini_unavailable,
     set_active_runtime_engine,
+    should_use_cloud_stt,
     should_use_gemini,
+    transcribe_audio as gemini_transcribe_audio,
 )
 
 RECORD_SAMPLE_RATE = 48000
@@ -1759,6 +1764,31 @@ class StreamingChunkSession:
             )
 
 
+def float32_audio_to_wav_bytes(audio_f32: np.ndarray, sample_rate: int = WHISPER_SAMPLE_RATE) -> bytes:
+    """Converte un array audio float32 mono [-1, 1] in byte WAV PCM 16-bit in memoria."""
+    arr = np.asarray(audio_f32, dtype=np.float32).flatten()
+    pcm16 = (np.clip(arr, -1.0, 1.0) * 32767.0).astype(np.int16)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(int(sample_rate))
+        wf.writeframes(pcm16.tobytes())
+    return buf.getvalue()
+
+
+class _SimpleAudioSegment:
+    """Segmento minimale compatibile con l'output Faster-Whisper per trascrizione Cloud STT."""
+
+    def __init__(self, start: float, end: float, text: str):
+        self.start = float(start)
+        self.end = float(end)
+        self.text = str(text or "")
+        self.avg_logprob = 0.0
+        self.no_speech_prob = 0.0
+        self.words = []
+
+
 class FlowLocalEngine:
     def __init__(self, orb=None, hub=None, whis_hud=None):
         self.orb = orb
@@ -1769,62 +1799,13 @@ class FlowLocalEngine:
         self.model = None
         self._model_ready = threading.Event()
         self._model_error: Optional[str] = None
+        self._model_load_lock = threading.Lock()
+        self._model_loading = False
+        self._model_status = "idle"
+        self._model_status_detail = "Inizializzazione motore acustico..."
+        self._warmup_done = False
 
-        def _load_whisper_and_warm():
-            t_load = time.time()
-            hw_prof = get_active_profile()
-            w_model = hw_prof.whisper_model
-            w_dev = hw_prof.whisper_device
-            w_comp = hw_prof.whisper_compute_type
-            try:
-                kwargs = {
-                    "device": w_dev,
-                    "compute_type": w_comp,
-                    "download_root": None,
-                }
-                if w_dev == "cpu" and hw_prof.whisper_cpu_threads > 0:
-                    kwargs["cpu_threads"] = hw_prof.whisper_cpu_threads
-                model = WhisperModel(w_model, **kwargs)
-                self.model = model
-                load_ms = int((time.time() - t_load) * 1000)
-                print(f"[FlowLocal] Faster-Whisper '{w_model}' ({w_dev}/{w_comp}, Tier {hw_prof.tier.value.upper()}) pronto in {load_ms}ms.")
-            except Exception as e:
-                print(f"[FlowLocal] Errore caricamento WhisperModel ({w_model} su {w_dev}/{w_comp}): {e}")
-                if w_dev != "cpu":
-                    try:
-                        print("[FlowLocal] Tentativo fallback automatico Whisper su CPU (small/int8)...")
-                        model = WhisperModel(
-                            "small",
-                            device="cpu",
-                            compute_type="int8",
-                            cpu_threads=hw_prof.whisper_cpu_threads or 4,
-                            download_root=None,
-                        )
-                        self.model = model
-                        load_ms = int((time.time() - t_load) * 1000)
-                        print(f"[FlowLocal] Faster-Whisper fallback 'small' (cpu/int8) pronto in {load_ms}ms.")
-                    except Exception as cpu_err:
-                        self._model_error = str(cpu_err)
-                        print(f"[FlowLocal] Errore fallback CPU WhisperModel: {cpu_err}")
-                else:
-                    self._model_error = str(e)
-            finally:
-                self._model_ready.set()
-
-            detected_lecture = LLMRefiner.detect_lecture_model()
-            local_llm = hw_prof.llm_default_model or LLM_MODEL
-            print(f"[FlowLocal] Dettatura live: {local_llm} | Sbobinatura d'aula: {detected_lecture} | Profilo: {hw_prof.tier.value.upper()}")
-
-            # Attende brevemente che Ollama (avviato in background) risponda prima del warm-up
-            for attempt in range(4):
-                try:
-                    urllib.request.urlopen("http://localhost:11434/api/version", timeout=0.5)
-                    LLMRefiner.refine("Test audio iniziale")
-                    break
-                except Exception:
-                    time.sleep(0.6)
-
-        threading.Thread(target=_load_whisper_and_warm, daemon=True).start()
+        threading.Thread(target=self._startup_stt_and_warm, daemon=True).start()
 
         self.audio_frames = []
         self.is_recording = False
@@ -1862,6 +1843,112 @@ class FlowLocalEngine:
         self.stream = None
         if self._always_on_mic:
             self._start_stream()
+
+    def get_stt_status(self) -> Dict[str, Any]:
+        """Restituisce lo stato corrente del motore di trascrizione vocale (Whisper / Cloud Gemini)."""
+        return {
+            "status": self._model_status,
+            "detail": self._model_status_detail,
+            "whisper_loaded": self.model is not None,
+            "cloud_stt_active": should_use_cloud_stt(),
+            "error": self._model_error or "",
+        }
+
+    def _startup_stt_and_warm(self):
+        cfg = get_ai_routing_config()
+        stt_pref = get_stt_engine()
+        use_cloud = should_use_cloud_stt()
+        if cfg["has_key"] and (stt_pref == STT_ENGINE_CLOUD or use_cloud):
+            self._model_status = "cloud_only"
+            self._model_status_detail = "Cloud Gemini Audio attivo (0 MB RAM locale)"
+            self._model_ready.set()
+            print("[FlowLocal] Avvio leggero: Cloud Gemini Audio attivo (Whisper locale on-demand).")
+            self._warm_local_llm_async()
+            return
+        self._load_whisper_sync()
+        self._warm_local_llm_async()
+
+    def ensure_whisper_loaded_async(self, force: bool = False) -> None:
+        """Avvia il caricamento di Faster-Whisper in background se non ancora caricato."""
+        if self.model is not None and not force:
+            self._model_ready.set()
+            return
+        with self._model_load_lock:
+            if self._model_loading or (self.model is not None and not force):
+                return
+            self._model_loading = True
+            self._model_error = None
+            self._model_ready.clear()
+        threading.Thread(target=self._load_whisper_sync, daemon=True).start()
+
+    def _load_whisper_sync(self) -> None:
+        t_load = time.time()
+        hw_prof = get_active_profile()
+        w_model = hw_prof.whisper_model
+        w_dev = hw_prof.whisper_device
+        w_comp = hw_prof.whisper_compute_type
+        self._model_status = "loading"
+        self._model_status_detail = f"Caricamento/download Faster-Whisper '{w_model}' ({w_dev}/{w_comp})..."
+        try:
+            kwargs = {
+                "device": w_dev,
+                "compute_type": w_comp,
+                "download_root": None,
+            }
+            if w_dev == "cpu" and hw_prof.whisper_cpu_threads > 0:
+                kwargs["cpu_threads"] = hw_prof.whisper_cpu_threads
+            model = WhisperModel(w_model, **kwargs)
+            self.model = model
+            self._model_status = "ready"
+            load_ms = int((time.time() - t_load) * 1000)
+            self._model_status_detail = f"Whisper '{w_model}' ({w_dev}/{w_comp}) pronto"
+            print(f"[FlowLocal] Faster-Whisper '{w_model}' ({w_dev}/{w_comp}, Tier {hw_prof.tier.value.upper()}) pronto in {load_ms}ms.")
+        except Exception as e:
+            print(f"[FlowLocal] Errore caricamento WhisperModel ({w_model} su {w_dev}/{w_comp}): {e}")
+            if w_dev != "cpu":
+                try:
+                    print("[FlowLocal] Tentativo fallback automatico Whisper su CPU (small/int8)...")
+                    model = WhisperModel(
+                        "small",
+                        device="cpu",
+                        compute_type="int8",
+                        cpu_threads=hw_prof.whisper_cpu_threads or 4,
+                        download_root=None,
+                    )
+                    self.model = model
+                    self._model_status = "ready"
+                    load_ms = int((time.time() - t_load) * 1000)
+                    self._model_status_detail = "Whisper fallback 'small' (cpu/int8) pronto"
+                    print(f"[FlowLocal] Faster-Whisper fallback 'small' (cpu/int8) pronto in {load_ms}ms.")
+                except Exception as cpu_err:
+                    self._model_error = str(cpu_err)
+                    self._model_status = "error"
+                    self._model_status_detail = f"Errore Whisper: {cpu_err}"
+                    print(f"[FlowLocal] Errore fallback CPU WhisperModel: {cpu_err}")
+            else:
+                self._model_error = str(e)
+                self._model_status = "error"
+                self._model_status_detail = f"Errore Whisper: {e}"
+        finally:
+            with self._model_load_lock:
+                self._model_loading = False
+            self._model_ready.set()
+
+    def _warm_local_llm_async(self) -> None:
+        if self._warmup_done:
+            return
+        self._warmup_done = True
+        hw_prof = get_active_profile()
+        detected_lecture = LLMRefiner.detect_lecture_model()
+        local_llm = hw_prof.llm_default_model or LLM_MODEL
+        print(f"[FlowLocal] Dettatura live: {local_llm} | Sbobinatura d'aula: {detected_lecture} | Profilo: {hw_prof.tier.value.upper()}")
+        for _attempt in range(4):
+            try:
+                urllib.request.urlopen("http://localhost:11434/api/version", timeout=0.5)
+                LLMRefiner.refine("Test audio iniziale")
+                break
+            except Exception:
+                time.sleep(0.6)
 
     def _start_stream(self):
         with self._stream_lock:
@@ -2301,18 +2388,38 @@ class FlowLocalEngine:
         tail_silence = np.zeros(int(WHISPER_SAMPLE_RATE * 0.35), dtype=np.float32)
         audio_for_whisper = np.concatenate([audio_data, tail_silence])
 
-        # Attende il caricamento asincrono del modello se l'utente ha parlato subito all'avvio
-        if not self._model_ready.is_set():
-            self._model_ready.wait(timeout=30.0)
-        if self.model is None:
-            print(f"[FlowLocal] Modello Whisper non disponibile: {self._model_error or 'timeout'}")
-            return "", 0, duration_sec
-
         # 2. Costruzione initial_prompt leggero (evita sovraccarico e copia dal prompt nei silenzi)
         db_prompt = db.get_whisper_initial_prompt(limit=18)
         base_prompt = f"{DEFAULT_WHISPER_INITIAL_PROMPT} {db_prompt}".strip() if db_prompt else DEFAULT_WHISPER_INITIAL_PROMPT
         ctx_tail = (previous_context or "").strip()[-60:].strip()
         whisper_prompt = f"{base_prompt} {ctx_tail}".strip() if ctx_tail else base_prompt
+
+        # Percorso Cloud Gemini Audio (Zero RAM/CPU per PC ECO / leggeri) con fallback su Whisper
+        if should_use_cloud_stt():
+            try:
+                wav_bytes = float32_audio_to_wav_bytes(audio_for_whisper, WHISPER_SAMPLE_RATE)
+                cloud_text = gemini_transcribe_audio(
+                    wav_bytes,
+                    mime_type="audio/wav",
+                    vocabulary_hint=whisper_prompt,
+                    language="it",
+                    timeout=max(8.0, min(25.0, duration_sec + 8.0)),
+                )
+                set_active_runtime_engine("Cloud • Gemini Audio + AI")
+                stt_ms = int((time.time() - t0) * 1000)
+                return cloud_text.strip(), stt_ms, duration_sec
+            except Exception as cloud_exc:
+                mark_gemini_unavailable()
+                print(f"[FlowLocal] Gemini Audio non raggiungibile ({cloud_exc}). Fallback su Whisper locale.")
+
+        # Attende il caricamento asincrono del modello se l'utente ha parlato subito all'avvio o su fallback
+        if self.model is None:
+            self.ensure_whisper_loaded_async()
+        if not self._model_ready.is_set():
+            self._model_ready.wait(timeout=45.0)
+        if self.model is None:
+            print(f"[FlowLocal] Modello Whisper non disponibile: {self._model_error or 'timeout'}")
+            return "", 0, duration_sec
 
         # 3. Beam Search Dinamico + barriere anti-allucinazione su Faster-Whisper (thread-safe su CUDA)
         beam_size = compute_dynamic_beam_size(duration_sec)
@@ -2915,8 +3022,7 @@ class FlowLocalEngine:
                 except Exception:
                     audio_input = target_audio_path
 
-            # 2. Trascrizione Faster-Whisper (Profilo Aula: threshold 0.35, min_silence 800ms)
-            report("Fase 2/3: Trascrizione acustica Faster-Whisper (Profilo Aula)...", 25)
+            # 2. Trascrizione (Cloud Gemini Audio su PC Eco/Cloud oppure Faster-Whisper locale)
             base_prompt = db.get_whisper_initial_prompt(limit=40) or ""
             clean_ctx = (subject_context or "").strip()
             if clean_ctx:
@@ -2929,30 +3035,95 @@ class FlowLocalEngine:
 
             check_cancelled()
 
-            if not self._model_ready.is_set():
-                self._model_ready.wait(timeout=30.0)
-            if self.model is None:
-                raise RuntimeError(f"Modello Whisper non pronto: {self._model_error or 'timeout'}")
+            segments = None
+            used_cloud_lecture = False
+            if should_use_cloud_stt():
+                report("Fase 2/3: Trascrizione cloud Gemini Audio (modalità leggera)...", 25)
+                try:
+                    if isinstance(audio_input, np.ndarray):
+                        cloud_arr = audio_input
+                        chunk_samples = 5 * 60 * 16000
+                        total_len = len(cloud_arr)
+                        cloud_segs: List[_SimpleAudioSegment] = []
+                        offset = 0
+                        while offset < total_len:
+                            check_cancelled()
+                            end_idx = min(total_len, offset + chunk_samples)
+                            chunk_arr = cloud_arr[offset:end_idx]
+                            wav_b = float32_audio_to_wav_bytes(chunk_arr, 16000)
+                            txt = gemini_transcribe_audio(
+                                wav_b,
+                                mime_type="audio/wav",
+                                vocabulary_hint=whisper_prompt or "",
+                                language="it",
+                                timeout=60.0,
+                            )
+                            if txt.strip():
+                                cloud_segs.append(
+                                    _SimpleAudioSegment(offset / 16000.0, end_idx / 16000.0, txt.strip())
+                                )
+                            offset = end_idx
+                            pct = 25 + int(20 * (offset / max(1, total_len)))
+                            report(f"Trascrizione cloud Gemini ({min(100, int(100 * offset / max(1, total_len)))}%)...", pct)
+                        segments = cloud_segs
+                        used_cloud_lecture = True
+                    elif isinstance(audio_input, str) and os.path.isfile(audio_input) and os.path.getsize(audio_input) <= 15 * 1024 * 1024:
+                        ext = os.path.splitext(audio_input)[1].lower()
+                        mime_map = {
+                            ".wav": "audio/wav",
+                            ".mp3": "audio/mpeg",
+                            ".m4a": "audio/mp4",
+                            ".ogg": "audio/ogg",
+                            ".webm": "audio/webm",
+                            ".flac": "audio/flac",
+                        }
+                        with open(audio_input, "rb") as af:
+                            raw_audio_b = af.read()
+                        txt = gemini_transcribe_audio(
+                            raw_audio_b,
+                            mime_type=mime_map.get(ext, "audio/wav"),
+                            vocabulary_hint=whisper_prompt or "",
+                            language="it",
+                            timeout=60.0,
+                        )
+                        segments = [_SimpleAudioSegment(0.0, 0.0, txt.strip())] if txt.strip() else []
+                        used_cloud_lecture = True
+                except InterruptedError:
+                    raise
+                except Exception as cloud_lect_exc:
+                    mark_gemini_unavailable()
+                    print(f"[FlowLocal Sbobina] Gemini Audio non raggiungibile ({cloud_lect_exc}). Fallback su Whisper locale.")
+                    segments = None
+                    used_cloud_lecture = False
 
-            with self._whisper_lock:
-                segments, info = self.model.transcribe(
-                    audio_input,
-                    beam_size=5,
-                    language="it",
-                    temperature=0.0,
-                    condition_on_previous_text=False,
-                    compression_ratio_threshold=2.2,
-                    log_prob_threshold=-1.2,
-                    no_speech_threshold=0.65,
-                    word_timestamps=True,
-                    vad_filter=True,
-                    vad_parameters=dict(
-                        threshold=0.35,
-                        min_silence_duration_ms=800,
-                    ),
-                    initial_prompt=whisper_prompt,
-                )
-                segments = list(segments)
+            if not used_cloud_lecture:
+                report("Fase 2/3: Trascrizione acustica Faster-Whisper (Profilo Aula)...", 25)
+                if self.model is None:
+                    self.ensure_whisper_loaded_async()
+                if not self._model_ready.is_set():
+                    self._model_ready.wait(timeout=45.0)
+                if self.model is None:
+                    raise RuntimeError(f"Modello Whisper non pronto: {self._model_error or 'timeout'}")
+
+                with self._whisper_lock:
+                    segments, info = self.model.transcribe(
+                        audio_input,
+                        beam_size=5,
+                        language="it",
+                        temperature=0.0,
+                        condition_on_previous_text=False,
+                        compression_ratio_threshold=2.2,
+                        log_prob_threshold=-1.2,
+                        no_speech_threshold=0.65,
+                        word_timestamps=True,
+                        vad_filter=True,
+                        vad_parameters=dict(
+                            threshold=0.35,
+                            min_silence_duration_ms=800,
+                        ),
+                        initial_prompt=whisper_prompt,
+                    )
+                    segments = list(segments)
 
             speaker_labels: List[str] = []
             unique_speakers = 0

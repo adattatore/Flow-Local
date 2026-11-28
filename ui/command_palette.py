@@ -573,6 +573,14 @@ class GlobalCommandPalette(QDialog):
                 payload={"action": "open_onboarding"},
             ),
             PaletteEntry(
+                kind="action",
+                title="Guida Configurazione & Servizi (API, Amici, Telefono/Tablet)",
+                subtitle="Attiva Gemini API, Google Drive, Amici Supabase, PWA Mobile e Ollama",
+                badge="Guida",
+                icon_text="🧭",
+                payload={"action": "open_setup_guide"},
+            ),
+            PaletteEntry(
                 kind="nav",
                 title="Vai a FlowType",
                 subtitle="Dettatura vocale, cronologia e statistiche",
